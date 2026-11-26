@@ -1,0 +1,36 @@
+====================================================================
+  HƯỚNG DẪN CÀI ĐẶT AI DUBBING STUDIO (BẢN CHIA SẺ NHẸ)
+====================================================================
+
+Gói cài đặt gồm 2 bước đơn giản. Môi trường AI sẽ tự kiểm tra thông minh:
+nếu máy bạn ĐÃ CÀI sẵn Whisper, OmniVoice, PyTorch hoặc FFmpeg thì hệ
+thống sẽ BỎ QUA không tải/cài lại, chỉ bổ sung phần còn thiếu.
+
+--------------------------------------------------------------------
+BƯỚC 1: Kiểm tra & cài môi trường AI (chạy 1 lần đầu)
+--------------------------------------------------------------------
+- Nhấn đúp chuột vào file:  1_Cai_Moi_Truong_AI.bat
+- Script sẽ tự động:
+  1. Kiểm tra FFmpeg (nếu thiếu mới tự cài).
+  2. Quét Python / Conda / Venv trên máy để tìm faster-whisper và OmniVoice.
+     * Đã có sẵn -> Bỏ qua!
+     * Chưa có -> Chỉ cài gói còn thiếu.
+  3. Lưu cấu hình chuẩn vào %LOCALAPPDATA%\AIDubbingStudio\runtime_env.json
+     để ứng dụng nhận diện ngay lập tức.
+
+--------------------------------------------------------------------
+BƯỚC 2: Cài đặt phần mềm AI Dubbing Studio
+--------------------------------------------------------------------
+- Chạy file:  2_Cai_Dat_AI_Dubbing_Studio_Setup.exe
+- Cài xong bạn mở "AI Dubbing Studio" từ Desktop hoặc Start Menu.
+
+--------------------------------------------------------------------
+LƯU Ý CẤU HÌNH & SỬ DỤNG
+--------------------------------------------------------------------
+- Hệ điều hành: Windows 10 / Windows 11 (64-bit).
+- GPU khuyên dùng: NVIDIA GTX / RTX >= 4GB VRAM (app đã tối ưu chạy
+  FP16 tự xả VRAM giữa Whisper và OmniVoice). Máy không có GPU vẫn chạy
+  được ở chế độ CPU nhưng chậm hơn.
+- Nếu lần đầu máy chưa có sẵn file model trên HuggingFace, Whisper /
+  OmniVoice / HDemucs sẽ tự tải model một lần đầu tiên khi bấm chạy.
+====================================================================

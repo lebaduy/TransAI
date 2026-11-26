@@ -1,0 +1,354 @@
+use crate::models::{configure_tokio_cmd_no_window, SrtSegment, TimelineSummary};
+use anyhow::{anyhow, Context, Result};
+use hound::{SampleFormat, WavSpec, WavWriter};
+use std::path::Path;
+use tokio::process::Command;
+
+pub const TARGET_SAMPLE_RATE: u32 = 24_000;
+
+pub fn read_wav_mono_24k(path: &Path) -> Result<Vec<f32>> {
+    let mut reader = hound::WavReader::open(path)
+        .with_context(|| format!("Failed to open WAV: {}", path.display()))?;
+    let spec = reader.spec();
+    let channels = spec.channels.max(1) as usize;
+
+    let raw_samples: Vec<f32> = match (spec.sample_format, spec.bits_per_sample) {
+        (SampleFormat::Float, 32) => reader
+            .samples::<f32>()
+            .collect::<std::result::Result<Vec<_>, _>>()?,
+        (SampleFormat::Int, 16) => reader
+            .samples::<i16>()
+            .map(|s| s.map(|v| v as f32 / 32768.0))
+            .collect::<std::result::Result<Vec<_>, _>>()?,
+        (SampleFormat::Int, 24) => reader
+            .samples::<i32>()
+            .map(|s| s.map(|v| v as f32 / 8_388_608.0))
+            .collect::<std::result::Result<Vec<_>, _>>()?,
+        (SampleFormat::Int, 32) => reader
+            .samples::<i32>()
+            .map(|s| s.map(|v| v as f32 / 2_147_483_648.0))
+            .collect::<std::result::Result<Vec<_>, _>>()?,
+        _ => {
+            return Err(anyhow!(
+                "Unsupported WAV format {:?} {}bit in {}",
+                spec.sample_format,
+                spec.bits_per_sample,
+                path.display()
+            ))
+        }
+    };
+
+    let mono: Vec<f32> = if channels == 1 {
+        raw_samples
+    } else {
+        raw_samples
+            .chunks_exact(channels)
+            .map(|frame| frame.iter().sum::<f32>() / channels as f32)
+            .collect()
+    };
+
+    if spec.sample_rate == TARGET_SAMPLE_RATE || mono.is_empty() {
+        return Ok(mono);
+    }
+
+    // Linear resampling to 24,000 Hz when an input WAV has another sample rate.
+    let ratio = spec.sample_rate as f64 / TARGET_SAMPLE_RATE as f64;
+    let out_len = ((mono.len() as f64) / ratio).round().max(1.0) as usize;
+    let mut resampled = Vec::with_capacity(out_len);
+    for i in 0..out_len {
+        let pos = i as f64 * ratio;
+        let idx0 = (pos.floor() as usize).min(mono.len() - 1);
+        let idx1 = (idx0 + 1).min(mono.len() - 1);
+        let frac = (pos - idx0 as f64) as f32;
+        let sample = mono[idx0] * (1.0 - frac) + mono[idx1] * frac;
+        resampled.push(sample);
+    }
+    Ok(resampled)
+}
+
+pub fn apply_micro_fade(samples: &mut [f32], sample_rate: u32) {
+    let fade_len = ((sample_rate as f32 * 0.005).round() as usize).min(samples.len() / 2);
+    if fade_len == 0 {
+        return;
+    }
+    for i in 0..fade_len {
+        let gain = i as f32 / fade_len as f32;
+        samples[i] *= gain;
+        let tail_idx = samples.len() - 1 - i;
+        samples[tail_idx] *= gain;
+    }
+}
+
+pub fn reconcile_segments_with_disk(lines_dir: &Path, segments: &mut [SrtSegment]) -> usize {
+    let mut recovered = 0usize;
+    for seg in segments.iter_mut() {
+        if seg.hide_voice {
+            seg.wav_path = None;
+            seg.raw_dur = None;
+            seg.final_dur = None;
+            seg.applied_speedup = None;
+            continue;
+        }
+        let existing_valid = seg
+            .wav_path
+            .as_ref()
+            .and_then(|p| std::fs::metadata(p).ok())
+            .map(|m| m.is_file() && m.len() > 100)
+            .unwrap_or(false);
+
+        let candidate_path = if existing_valid {
+            Path::new(seg.wav_path.as_ref().unwrap()).to_path_buf()
+        } else {
+            let p = lines_dir.join(format!("line_{:04}.wav", seg.id));
+            let ok = std::fs::metadata(&p)
+                .map(|m| m.is_file() && m.len() > 100)
+                .unwrap_or(false);
+            if !ok {
+                continue;
+            }
+            p
+        };
+
+        if let Ok(reader) = hound::WavReader::open(&candidate_path) {
+            let spec = reader.spec();
+            let dur = (reader.duration() as f64 / spec.sample_rate.max(1) as f64 * 1000.0).round()
+                / 1000.0;
+            if dur <= 0.01 {
+                continue;
+            }
+            seg.wav_path = Some(candidate_path.to_string_lossy().to_string());
+            if seg.final_dur.is_none() {
+                seg.final_dur = Some(dur);
+            }
+            if seg.raw_dur.is_none() {
+                seg.raw_dur = Some(dur);
+            }
+            if seg.applied_speedup.is_none() {
+                seg.applied_speedup = Some(1.0);
+            }
+            recovered += 1;
+        }
+    }
+    recovered
+}
+
+pub fn assemble_timeline_wav(
+    segments: &[SrtSegment],
+    output_wav: &Path,
+) -> Result<TimelineSummary> {
+    if let Some(parent) = output_wav.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+
+    let mut ordered = segments.to_vec();
+    ordered.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
+
+    let last_end = ordered
+        .iter()
+        .map(|s| s.end_sec.max(0.0))
+        .fold(0.0f64, f64::max);
+    let initial_len = (((last_end + 3.0) * TARGET_SAMPLE_RATE as f64).ceil() as usize).max(24_000);
+    let mut timeline = vec![0.0f32; initial_len];
+
+    let gap_samples = (0.04 * TARGET_SAMPLE_RATE as f64) as usize;
+    let mut actual_end_sample = 0usize;
+    let mut rendered_lines = 0usize;
+    let mut adjusted_overlaps = 0usize;
+
+    for seg in &ordered {
+        if seg.hide_voice {
+            continue;
+        }
+        let Some(ref wav_str) = seg.wav_path else {
+            continue;
+        };
+        let wav_path = Path::new(wav_str);
+        if !wav_path.is_file() {
+            continue;
+        }
+        let mut chunk = read_wav_mono_24k(wav_path)?;
+        if chunk.is_empty() {
+            continue;
+        }
+        apply_micro_fade(&mut chunk, TARGET_SAMPLE_RATE);
+
+        let mut start_idx = (seg.start_sec.max(0.0) * TARGET_SAMPLE_RATE as f64).round() as usize;
+        if start_idx < actual_end_sample {
+            start_idx = actual_end_sample + gap_samples;
+            adjusted_overlaps += 1;
+        }
+        let end_idx = start_idx + chunk.len();
+        if end_idx > timeline.len() {
+            timeline.resize(end_idx + TARGET_SAMPLE_RATE as usize, 0.0);
+        }
+
+        for (offset, sample) in chunk.iter().enumerate() {
+            timeline[start_idx + offset] += *sample;
+        }
+        actual_end_sample = end_idx;
+        rendered_lines += 1;
+    }
+
+    let min_end_samples = (last_end * TARGET_SAMPLE_RATE as f64).round() as usize;
+    let final_len = actual_end_sample.max(min_end_samples).max(1);
+    timeline.truncate(final_len);
+
+    let spec = WavSpec {
+        channels: 1,
+        sample_rate: TARGET_SAMPLE_RATE,
+        bits_per_sample: 16,
+        sample_format: SampleFormat::Int,
+    };
+    let mut writer = WavWriter::create(output_wav, spec)
+        .with_context(|| format!("Failed to create master WAV: {}", output_wav.display()))?;
+    for sample in &timeline {
+        let clamped = sample.clamp(-0.99, 0.99);
+        writer.write_sample((clamped * 32767.0).round() as i16)?;
+    }
+    writer.finalize()?;
+
+    Ok(TimelineSummary {
+        wav_path: output_wav.to_string_lossy().to_string(),
+        total_duration_sec: (final_len as f64 / TARGET_SAMPLE_RATE as f64 * 1000.0).round() / 1000.0,
+        rendered_lines,
+        adjusted_overlaps,
+    })
+}
+
+pub async fn retime_single_wav_with_ffmpeg(
+    input_wav: &Path,
+    output_wav: &Path,
+    factor: f64,
+) -> Result<()> {
+    if factor <= 1.01 {
+        tokio::fs::copy(input_wav, output_wav).await?;
+        return Ok(());
+    }
+    let mut filters = Vec::new();
+    let mut rem = factor;
+    while rem > 2.0 {
+        filters.push("atempo=2.0".to_string());
+        rem /= 2.0;
+    }
+    filters.push(format!("atempo={rem:.4}"));
+
+    let mut cmd = Command::new("ffmpeg");
+    configure_tokio_cmd_no_window(&mut cmd);
+    cmd.arg("-y")
+        .arg("-loglevel")
+        .arg("error")
+        .arg("-i")
+        .arg(input_wav)
+        .arg("-filter:a")
+        .arg(filters.join(","))
+        .arg(output_wav);
+    let out = cmd.output().await?;
+    if !out.status.success() {
+        return Err(anyhow!(
+            "FFmpeg atempo failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write_test_wav(path: &Path, samples: &[f32]) {
+        let spec = WavSpec {
+            channels: 1,
+            sample_rate: TARGET_SAMPLE_RATE,
+            bits_per_sample: 16,
+            sample_format: SampleFormat::Int,
+        };
+        let mut w = WavWriter::create(path, spec).unwrap();
+        for &s in samples {
+            w.write_sample((s.clamp(-1.0, 1.0) * 32767.0) as i16).unwrap();
+        }
+        w.finalize().unwrap();
+    }
+
+    #[test]
+    fn test_assemble_timeline_with_overlap_guard() {
+        let tmp = std::env::temp_dir().join("ai_dub_timeline_test");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let clip1 = tmp.join("c1.wav");
+        let clip2 = tmp.join("c2.wav");
+        // 1.5s tone for clip1, 0.5s tone for clip2
+        write_test_wav(&clip1, &vec![0.25; 36_000]);
+        write_test_wav(&clip2, &vec![0.40; 12_000]);
+
+        let segs = vec![
+            SrtSegment {
+                id: 1,
+                start_sec: 0.5,
+                end_sec: 1.8,
+                original_text: "A".into(),
+                translated_text: "A".into(),
+                wav_path: Some(clip1.to_string_lossy().to_string()),
+                ..Default::default()
+            },
+            SrtSegment {
+                id: 2,
+                start_sec: 1.2, // overlaps clip1 ending at 2.0s!
+                end_sec: 2.5,
+                original_text: "B".into(),
+                translated_text: "B".into(),
+                wav_path: Some(clip2.to_string_lossy().to_string()),
+                ..Default::default()
+            },
+        ];
+
+        let out_wav = tmp.join("master.wav");
+        let summary = assemble_timeline_wav(&segs, &out_wav).unwrap();
+        assert_eq!(summary.rendered_lines, 2);
+        assert_eq!(summary.adjusted_overlaps, 1);
+        // Clip 1 ends at 2.0s + 0.04s gap + 0.5s clip2 = 2.54s
+        assert!(summary.total_duration_sec >= 2.53);
+        let assembled = read_wav_mono_24k(&out_wav).unwrap();
+        assert!(!assembled.is_empty());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_reconcile_segments_with_disk() {
+        let tmp = std::env::temp_dir().join("ai_dub_reconcile_test");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        write_test_wav(&tmp.join("line_0001.wav"), &vec![0.1; 24_000]);
+        write_test_wav(&tmp.join("line_0002.wav"), &vec![0.2; 12_000]);
+
+        let mut segs = vec![
+            SrtSegment {
+                id: 1,
+                start_sec: 0.0,
+                end_sec: 1.0,
+                original_text: "1".into(),
+                translated_text: "Một".into(),
+                ..Default::default()
+            },
+            SrtSegment {
+                id: 2,
+                start_sec: 1.5,
+                end_sec: 2.0,
+                original_text: "2".into(),
+                translated_text: "Hai".into(),
+                ..Default::default()
+            },
+        ];
+
+        let count = reconcile_segments_with_disk(&tmp, &mut segs);
+        assert_eq!(count, 2);
+        assert!(segs[0].wav_path.as_deref().unwrap().ends_with("line_0001.wav"));
+        assert_eq!(segs[0].final_dur, Some(1.0));
+        assert_eq!(segs[1].final_dur, Some(0.5));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}

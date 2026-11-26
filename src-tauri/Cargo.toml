@@ -1,0 +1,28 @@
+[package]
+name = "ai_dubbing_studio"
+version = "0.1.0"
+description = "AI Dubbing & Mini Video Editor optimized for RTX 2050 4GB VRAM"
+edition = "2021"
+
+[lib]
+name = "ai_dubbing_studio_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["protocol-asset"] }
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+hound = "3.5"
+anyhow = "1"
+urlencoding = "2.1"
+whisper-rs = { version = "0.14", features = ["cuda"], optional = true }
+
+[features]
+default = []
+whisper-cpp-cuda = ["dep:whisper-rs"]

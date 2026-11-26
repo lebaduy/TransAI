@@ -1,0 +1,6 @@
+src-tauri/target/
+dist_share/
+workspace_data/
+backups/
+node_modules/
+*.old.exe
