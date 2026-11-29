@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 r"""
-Trình kiểm tra & cài đặt môi trường AI có điều kiện cho AI Dubbing Studio.
-Tự động quét các bản Python / Conda / Venv, FFmpeg, PyTorch, Whisper (faster-whisper)
-và OmniVoice có sẵn trên máy: thứ gì đã có sẽ BỎ QUA, chỉ cài phần còn thiếu.
+Trình kiểm tra & cài đặt môi trường AI thông minh cho AI Dubbing Studio (OpenCut Edition).
+Tự động quét các bản Python / Conda / Venv, FFmpeg, PyTorch CUDA, Whisper (faster-whisper),
+OmniVoice, Mel-Band RoFormer (audio-separator) và Demucs có sẵn trên máy:
+thứ gì đã có sẽ BỎ QUA, chỉ cài phần còn thiếu và giữ nguyên PyTorch CUDA.
 Cuối cùng lưu đường dẫn chuẩn vào %LOCALAPPDATA%\AIDubbingStudio\runtime_env.json.
 """
 
@@ -52,6 +53,9 @@ print(json.dumps({
     "torchaudio": has("torchaudio"),
     "faster_whisper": has("faster_whisper"),
     "omnivoice": has("omnivoice"),
+    "audio_separator": has("audio_separator"),
+    "demucs": has("demucs"),
+    "scipy": has("scipy"),
     "librosa": has("librosa"),
     "soundfile": has("soundfile"),
     "numpy": has("numpy"),
@@ -123,7 +127,9 @@ def find_hf_cache_dir() -> str:
     for cand in (r"D:\huggingface_cache", str(Path.home() / ".cache" / "huggingface")):
         if Path(cand).is_dir():
             return str(Path(cand).resolve())
-    return ""
+    default_hf = Path.home() / ".cache" / "huggingface"
+    default_hf.mkdir(parents=True, exist_ok=True)
+    return str(default_hf.resolve())
 
 
 def collect_python_candidates(repo_dir: str) -> list[str]:
@@ -145,7 +151,6 @@ def collect_python_candidates(repo_dir: str) -> list[str]:
     raw.append(str(local_app_dir() / "venv" / "Scripts" / "python.exe"))
     raw.append(sys.executable)
 
-    # py launcher list
     try:
         out = subprocess.run(["py", "-0p"], capture_output=True, text=True, timeout=6)
         if out.returncode == 0:
@@ -225,9 +230,13 @@ def score_candidate(info: dict, nvidia_ok: bool) -> int:
         score += 90
     if info.get("torch"):
         score += 70 if (info.get("cuda") or not nvidia_ok) else 30
+    if info.get("audio_separator"):
+        score += 40
     if info.get("torchaudio"):
         score += 20
-    for dep in ("librosa", "soundfile", "numpy"):
+    if info.get("demucs"):
+        score += 15
+    for dep in ("scipy", "librosa", "soundfile", "numpy"):
         if info.get(dep):
             score += 8
     if info.get("is_env"):
@@ -250,9 +259,9 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true", help="Chi kiem tra va in bao cao, khong cai dat hay ghi file")
     args = parser.parse_args()
 
-    print("=" * 64)
-    print("  AI DUBBING STUDIO - KIỂM TRA & CÀI ĐẶT MÔI TRƯỜNG THÔNG MINH")
-    print("=" * 64)
+    print("=" * 68)
+    print("  AI DUBBING STUDIO - KIỂM TRA & CÀI ĐẶT MÔI TRƯỜNG AI THÔNG MINH")
+    print("=" * 68)
 
     nvidia_ok = has_nvidia_gpu()
     print(f"[GPU] NVIDIA CUDA Driver: {'CÓ' if nvidia_ok else 'KHÔNG (chế độ CPU)'}")
@@ -261,7 +270,7 @@ def main() -> int:
     if ffmpeg_dir:
         print(f"[ĐÃ CÓ SẴN] FFmpeg tại: {ffmpeg_dir} — Bỏ qua!")
     else:
-        print("[CHƯA THẤY] FFmpeg trong PATH / WinGet — Bạn cần chạy qua 1_Cai_Moi_Truong_AI.bat hoặc cài Gyan.FFmpeg.")
+        print("[CHƯA THẤY] FFmpeg trong PATH / WinGet — Hãy chạy qua 1_Cai_Moi_Truong_AI.bat để cài Gyan.FFmpeg.")
 
     repo_dir = find_omnivoice_repo_dir()
     if repo_dir:
@@ -270,13 +279,20 @@ def main() -> int:
     hf_home = find_hf_cache_dir()
     if hf_home:
         hub = Path(hf_home) / "hub"
+        uvr = Path(hf_home) / "uvr_models"
         has_w_weights = hub.is_dir() and any("whisper" in p.name.lower() for p in hub.iterdir())
         has_o_weights = hub.is_dir() and any("omnivoice" in p.name.lower() for p in hub.iterdir())
-        print(f"[CACHE AI] HuggingFace: {hf_home} (Whisper weights: {'Có' if has_w_weights else 'Chưa'}, OmniVoice weights: {'Có' if has_o_weights else 'Chưa'})")
+        has_r_weights = uvr.is_dir() and any("roformer" in p.name.lower() for p in uvr.iterdir())
+        print(
+            f"[CACHE AI] {hf_home} "
+            f"(Whisper: {'Có' if has_w_weights else 'Tải lần đầu'}, "
+            f"OmniVoice: {'Có' if has_o_weights else 'Tải lần đầu'}, "
+            f"RoFormer: {'Có' if has_r_weights else 'Tải lần đầu'})"
+        )
 
     candidates = collect_python_candidates(repo_dir)
     if not candidates:
-        print("[LỖI] Không tìm thấy Python 3.10–3.12 trên máy!")
+        print("[LỖI] Không tìm thấy Python 3.10–3.13 trên máy!")
         return 1
 
     probed: list[dict] = []
@@ -286,7 +302,7 @@ def main() -> int:
             probed.append(info)
 
     if not probed:
-        print("[LỖI] Không có bản Python 3.10–3.12 nào khả dụng.")
+        print("[LỖI] Không có bản Python 3.10–3.13 nào khả dụng.")
         return 1
 
     probed.sort(key=lambda d: score_candidate(d, nvidia_ok), reverse=True)
@@ -297,7 +313,9 @@ def main() -> int:
     need_torch = (not best["torch"]) or (not best["torchaudio"])
     need_whisper = not best["faster_whisper"]
     need_omnivoice = not best["omnivoice"]
-    need_audio_libs = [pkg for pkg in ("numpy", "soundfile", "librosa") if not best[pkg]]
+    need_roformer = not best.get("audio_separator")
+    need_demucs = not best.get("demucs")
+    need_audio_libs = [pkg for pkg in ("numpy", "scipy", "soundfile", "librosa") if not best.get(pkg)]
 
     print("\n--- TỔNG HỢP KIỂM TRA THÀNH PHẦN ---")
     if not need_torch:
@@ -318,12 +336,29 @@ def main() -> int:
     else:
         print("  [CẦN CÀI] omnivoice")
 
+    if not need_roformer:
+        print("  [ĐÃ CÓ SẴN] Mel-Band RoFormer (audio-separator) — Bỏ qua không cài lại!")
+    else:
+        print("  [CẦN CÀI] Mel-Band RoFormer (audio-separator CUDA-safe)")
+
+    if not need_demucs:
+        print("  [ĐÃ CÓ SẴN] Demucs v4 (htdemucs_ft dự phòng) — Bỏ qua không cài lại!")
+    else:
+        print("  [CẦN CÀI] demucs")
+
     if not need_audio_libs:
-        print("  [ĐÃ CÓ SẴN] Thư viện audio (numpy, soundfile, librosa) — Bỏ qua!")
+        print("  [ĐÃ CÓ SẴN] Thư viện Studio DSP (numpy, scipy, soundfile, librosa) — Bỏ qua!")
     else:
         print(f"  [CẦN CÀI] Thư viện audio bổ sung: {', '.join(need_audio_libs)}")
 
-    nothing_missing = (not need_torch) and (not need_whisper) and (not need_omnivoice) and (not need_audio_libs)
+    nothing_missing = (
+        (not need_torch)
+        and (not need_whisper)
+        and (not need_omnivoice)
+        and (not need_roformer)
+        and (not need_demucs)
+        and (not need_audio_libs)
+    )
 
     target_python = best["exe"]
     if not nothing_missing and not best["is_env"]:
@@ -331,8 +366,16 @@ def main() -> int:
         target_python = str(venv_dir / "Scripts" / "python.exe")
 
     if args.dry_run:
+        missing_count = (
+            (1 if need_torch else 0)
+            + (1 if need_whisper else 0)
+            + (1 if need_omnivoice else 0)
+            + (1 if need_roformer else 0)
+            + (1 if need_demucs else 0)
+            + len(need_audio_libs)
+        )
         print("\n[DRY-RUN] Chế độ kiểm tra hoàn tất — không tải/cài thêm gì.")
-        print(f"[DRY-RUN] Số gói cần cài thêm: {(1 if need_torch else 0) + (1 if need_whisper else 0) + (1 if need_omnivoice else 0) + len(need_audio_libs)}")
+        print(f"[DRY-RUN] Số nhóm gói cần cài thêm: {missing_count}")
         print(f"[DRY-RUN] Target Python: {target_python}")
         return 0
 
@@ -349,26 +392,76 @@ def main() -> int:
 
         if need_torch:
             print("\n[ĐANG CÀI] PyTorch & Torchaudio...")
-            torch_args = ["install", "torch", "torchaudio"]
             if nvidia_ok:
-                torch_args.extend(["--index-url", "https://download.pytorch.org/whl/cu124"])
-            if run_pip(target_python, torch_args) != 0:
+                rc_torch = run_pip(
+                    target_python,
+                    ["install", "torch", "torchaudio", "--index-url", "https://download.pytorch.org/whl/cu128"],
+                )
+                if rc_torch != 0:
+                    rc_torch = run_pip(
+                        target_python,
+                        ["install", "torch", "torchaudio", "--index-url", "https://download.pytorch.org/whl/cu124"],
+                    )
+            else:
+                rc_torch = run_pip(target_python, ["install", "torch", "torchaudio"])
+            if rc_torch != 0:
                 print("[CẢNH BÁO] Lỗi cài PyTorch.")
 
         if need_audio_libs:
             print(f"\n[ĐANG CÀI] {', '.join(need_audio_libs)}...")
-            run_pip(target_python, ["install", *need_audio_libs])
+            run_pip(target_python, ["install", "--upgrade-strategy", "only-if-needed", *need_audio_libs])
 
         if need_whisper:
             print("\n[ĐANG CÀI] faster-whisper...")
-            run_pip(target_python, ["install", "faster-whisper"])
+            run_pip(target_python, ["install", "--upgrade-strategy", "only-if-needed", "faster-whisper"])
 
         if need_omnivoice:
             print("\n[ĐANG CÀI] omnivoice...")
-            rc = run_pip(target_python, ["install", "omnivoice"])
+            rc = run_pip(target_python, ["install", "--upgrade-strategy", "only-if-needed", "omnivoice"])
             if rc != 0:
                 print("  -> Thử cài OmniVoice từ GitHub k2-fsa/OmniVoice...")
-                run_pip(target_python, ["install", "git+https://github.com/k2-fsa/OmniVoice.git"])
+                run_pip(
+                    target_python,
+                    ["install", "--upgrade-strategy", "only-if-needed", "git+https://github.com/k2-fsa/OmniVoice.git"],
+                )
+
+        if need_demucs:
+            print("\n[ĐANG CÀI] Demucs v4 (htdemucs_ft)...")
+            run_pip(target_python, ["install", "--upgrade-strategy", "only-if-needed", "demucs"])
+
+        if need_roformer:
+            print("\n[ĐANG CÀI] Mel-Band RoFormer (audio-separator CUDA-safe)...")
+            run_pip(
+                target_python,
+                [
+                    "install",
+                    "--upgrade-strategy",
+                    "only-if-needed",
+                    "ml_collections",
+                    "absl-py",
+                    "six",
+                    "audioread",
+                    "pydub",
+                    "onnxruntime",
+                    "huggingface-hub",
+                    "requests",
+                    "tqdm",
+                ],
+            )
+            # Install audio-separator & rotary-embedding-torch with --no-deps so CUDA torch is NEVER overwritten!
+            run_pip(
+                target_python,
+                [
+                    "install",
+                    "--no-deps",
+                    "audio-separator",
+                    "beartype==0.18.5",
+                    "rotary-embedding-torch==0.6.5",
+                    "samplerate==0.1.0",
+                    "resampy",
+                    "einops>=0.6.1",
+                ],
+            )
     else:
         print("\n[HOÀN HẢO] Máy bạn đã có đủ toàn bộ thư viện AI — Không cần tải thêm bất kỳ gói Python nào!")
 

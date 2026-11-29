@@ -4,7 +4,7 @@ setlocal EnableDelayedExpansion
 
 echo ====================================================================
 echo   AI DUBBING STUDIO - CAI DAT MOI TRUONG AI TU DONG (THONG MINH)
-echo   (Tu dong nhan dien FFmpeg, Python, Whisper, OmniVoice neu da co)
+echo   (Tu dong nhan dien FFmpeg, Python, Whisper, OmniVoice, RoFormer)
 echo ====================================================================
 echo.
 

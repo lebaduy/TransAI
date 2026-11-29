@@ -1,0 +1,67 @@
+:root {
+  /* OpenCut Neutral Dark + Sky Blue Minimalist Tokens */
+  --bg-app:         #0d0d0d;
+  --bg-panel:       #1a1a1a;
+  --bg-elevated:    #222222;
+  --bg-input:       #141414;
+  --bg-hover:       #292929;
+  --border:         #2e2e2e;
+  --border-strong:  #3c3c3c;
+
+  --text-primary:   #ededed;
+  --text-secondary: #a8a8a8;
+  --text-muted:     #737373;
+
+  --accent:         #149ceb;
+  --accent-hover:   #2aa9f2;
+  --accent-soft:    rgba(20, 156, 235, 0.16);
+  --cap-teal:       #149ceb;
+  --cap-teal-soft:  rgba(20, 156, 235, 0.16);
+  --danger:         #e5484d;
+  --success:        #30a46c;
+
+  /* Track / Segment Colors (OpenCut Harmonic Palette) */
+  --seg-main:       #162d3d;
+  --seg-main-edge:  #149ceb;
+  --seg-video:      #1d2938;
+  --seg-video-edge: #5b9bd5;
+  --seg-sub:        #2d2438;
+  --seg-sub-edge:   #8e6bbf;
+  --seg-text:       #2c243a;
+  --seg-text-edge:  #a78bfa;
+  --seg-sticker:    #2f212b;
+  --seg-sticker-edge:#d17da8;
+  --seg-effect:     #1f2836;
+  --seg-effect-edge:#5ca4eb;
+  --seg-filter:     #232136;
+  --seg-filter-edge:#8b7ec8;
+  --seg-adjust:     #1c2a2e;
+  --seg-adjust-edge:#4db6ac;
+  --seg-voice:      #182d25;
+  --seg-voice-edge: #30a46c;
+  --seg-audio:      #1a2633;
+  --seg-audio-edge: #5294cf;
+
+  /* Legacy alias bridges */
+  --bg:       var(--bg-app);
+  --panel:    var(--bg-panel);
+  --panel-2:  var(--bg-elevated);
+  --panel-3:  var(--bg-input);
+  --text:     var(--text-primary);
+  --muted:    var(--text-secondary);
+  --primary:  var(--accent);
+  --primary-2:var(--accent-hover);
+  --cyan-soft:var(--accent-soft);
+  --green:    var(--success);
+  --amber:    var(--accent);
+  --red:      var(--danger);
+
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius:    var(--radius-md);
+  --font-ui:   "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "Consolas", monospace;
+  --shadow-float: 0 14px 40px rgba(0, 0, 0, 0.72);
+  --ease:      cubic-bezier(.2, .8, .2, 1);
+}

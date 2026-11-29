@@ -1,3 +1,6 @@
+if (!window.__TAURI__ && window.parent && window.parent !== window && window.parent.__TAURI__) {
+  window.__TAURI__ = window.parent.__TAURI__;
+}
 const { invoke, convertFileSrc } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 const { open, save } = window.__TAURI__.dialog;
@@ -14,6 +17,8 @@ const state = {
   pendingSeekSec: null,
   pendingAutoPlay: false,
   undoStack: [],
+  redoStack: [],
+  _applyingHistory: false,
   segments: [],
   selectedCueIdx: -1,
   linkSubVoice: true,
@@ -51,7 +56,6 @@ const logoPreviewImg = document.getElementById("logo-preview-img");
 const chkSyncDub = document.getElementById("chk-sync-dub");
 const chkUseNoVocals = document.getElementById("chk-use-novocals");
 
-const nleUpper = document.getElementById("nle-upper");
 const viewTableDrawer = document.getElementById("view-table-drawer");
 const srtTbody = document.getElementById("srt-tbody");
 
@@ -67,7 +71,9 @@ const timelineMarquee = document.getElementById("timeline-marquee");
 const timelinePlayhead = document.getElementById("timeline-playhead");
 const timelinePlayheadHandle = document.getElementById("timeline-playhead-handle");
 
+const progressTrack = document.getElementById("progress-track");
 const progressFill = document.getElementById("progress-fill");
+const progressPct = document.getElementById("progress-pct");
 const progressText = document.getElementById("progress-text");
 const logConsole = document.getElementById("log-console");
 
@@ -78,10 +84,35 @@ function appendLog(line) {
   logConsole.scrollTop = logConsole.scrollHeight;
 }
 
-function setProgress(done, total, message) {
-  const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
+let progressLockUntil = 0;
+function setProgress(done, total, message, fromEvent = false, options = {}) {
+  // Late backend events must never overwrite a final "done" message set by the command that just finished.
+  if (fromEvent && Date.now() < progressLockUntil) return;
+  const pct = total > 0 ? Math.min(100, Math.max(0, Math.round((done / total) * 100))) : 0;
+  const isError = Boolean(options.error);
+  const isIndeterminate = !isError && pct < 100 && (Boolean(options.indeterminate) || (fromEvent && done === 0 && total > 0));
+  if (!fromEvent) {
+    progressLockUntil = (!isIndeterminate && !isError && pct >= 100) ? Date.now() + 2500 : 0;
+  }
+  if (progressTrack) {
+    progressTrack.classList.toggle("is-indeterminate", isIndeterminate);
+    progressTrack.classList.toggle("is-error", isError);
+  }
   progressFill.style.width = `${pct}%`;
+  if (progressPct) {
+    progressPct.textContent = isIndeterminate && pct === 0 ? "..." : `${pct}%`;
+  }
   progressText.textContent = message || `${pct}%`;
+}
+
+function beginProgress(message) {
+  progressLockUntil = 0;
+  setProgress(5, 100, message, false, { indeterminate: true });
+}
+
+function failProgress(message) {
+  progressLockUntil = 0;
+  setProgress(100, 100, message, false, { error: true });
 }
 
 function formatSec(sec) {
@@ -211,6 +242,7 @@ function activateLeftTab(name) {
   document.querySelectorAll("[id^='left-tab-']").forEach((p) => {
     p.classList.toggle("active", p.id === `left-tab-${name}`);
   });
+  window.workspaceManager?.focusPanelIfVisible?.("pipeline");
 }
 
 function activateRightTab(name) {
@@ -220,6 +252,7 @@ function activateRightTab(name) {
   document.querySelectorAll("[id^='right-tab-']").forEach((p) => {
     p.classList.toggle("active", p.id === `right-tab-${name}`);
   });
+  window.workspaceManager?.focusPanelIfVisible?.("inspector");
 }
 
 document.querySelectorAll("[data-left-tab]").forEach((btn) => {
@@ -232,30 +265,54 @@ document.querySelectorAll("[data-right-tab]").forEach((btn) => {
 
 function setViewMode(mode) {
   state.viewMode = mode;
-  document.getElementById("btn-view-capcut").classList.toggle("active", mode === "capcut");
-  document.getElementById("btn-view-table").classList.toggle("active", mode === "table");
-  nleUpper.classList.toggle("hidden", mode !== "capcut");
-  viewTableDrawer.classList.toggle("hidden", mode !== "table");
-  if (mode === "capcut") {
+  if (mode === "table") {
+    if (window.workspaceManager?.layout?.hiddenPanels?.["subtitle-list"]) {
+      window.workspaceManager.togglePanel("subtitle-list");
+    } else {
+      window.workspaceManager?.focusPanelIfVisible?.("subtitle-list");
+    }
+  } else {
+    window.workspaceManager?.focusPanelIfVisible?.("preview");
     requestAnimationFrame(fitVideoAspectFrame);
   }
 }
 
-document.getElementById("btn-view-capcut").addEventListener("click", () => setViewMode("capcut"));
-document.getElementById("btn-view-table").addEventListener("click", () => setViewMode("table"));
-
-document.getElementById("btn-toggle-logs").addEventListener("click", () => {
-  logConsole.classList.toggle("hidden");
-  document.getElementById("btn-toggle-logs").textContent = logConsole.classList.contains("hidden")
-    ? "Hiện Log"
-    : "Ẩn Log";
+document.getElementById("btn-toggle-logs")?.addEventListener("click", () => {
+  window.workspaceManager?.togglePanel?.("log");
 });
+
+window.addEventListener("dub:panel-resized", (e) => {
+  const id = e.detail?.id;
+  if (!id || id === "preview") {
+    fitVideoAspectFrame();
+  }
+  if (!id || id === "timeline") {
+    renderTimelineRuler(getTimelineDuration());
+    updatePlayheadVisuals();
+  }
+});
+
+window.saveCurrentProjectShortcut = async () => {
+  try {
+    await persistProjectMeta();
+    await invoke("update_project_segments", { segments: state.segments });
+    setProgress(100, 100, "Đã lưu dự án.");
+    appendLog("Đã lưu nhanh dự án (Ctrl+S).");
+  } catch (err) {
+    appendLog(`Lỗi lưu dự án: ${err}`);
+  }
+};
 
 // Tauri Event Listeners
 listen("dub://progress", (event) => {
   const p = event.payload;
-  setProgress(p.done, p.total, p.message);
-  refreshSystemStatus();
+  if (Date.now() < progressLockUntil) return;
+  setProgress(p.done, p.total, p.message, true);
+  const now = Date.now();
+  if (!window.__lastSysStatusAt || now - window.__lastSysStatusAt > 4000) {
+    window.__lastSysStatusAt = now;
+    refreshSystemStatus();
+  }
 });
 
 listen("dub://log", (event) => {
@@ -920,6 +977,7 @@ function seekAll(sec) {
   renderBlurShapesOverlay();
   updateSubOverlayPreview();
   updateLogoOverlayPreview();
+  window.dispatchEvent(new CustomEvent("dub:playhead", { detail: { sec: clamped } }));
 }
 
 function togglePlayPause() {
@@ -1083,11 +1141,15 @@ window.addEventListener("keydown", (e) => {
   if (e.code === "Space") {
     e.preventDefault();
     togglePlayPause();
-  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
-    if (state.undoStack.length > 0) {
-      e.preventDefault();
-      popUndoSnapshot();
-    }
+  } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "z") {
+    e.preventDefault();
+    redoSnapshot();
+  } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "y") {
+    e.preventDefault();
+    redoSnapshot();
+  } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "z") {
+    e.preventDefault();
+    popUndoSnapshot();
   } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") {
     if (state.videoClips.length > 0) {
       e.preventDefault();
@@ -1103,7 +1165,7 @@ window.addEventListener("keydown", (e) => {
       e.preventDefault();
       trimVideoEndFromPlayhead();
     }
-  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "l") {
+  } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "l") {
     e.preventDefault();
     toggleLinkSubVoice();
   } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
@@ -1217,6 +1279,158 @@ function scheduleSyncSegments() {
   }, 350);
 }
 
+function getLogoConfigFromUI() {
+  const logoPos = document.getElementById("logo-position").value;
+  const isCustomLogo = logoPos === "custom";
+  return {
+    enabled: document.getElementById("logo-enabled").checked,
+    image_path: document.getElementById("logo-path").value,
+    position: logoPos,
+    scale_pct: numVal("logo-scale", 12),
+    opacity: numVal("logo-opacity", 0.95),
+    start_sec: numVal("logo-start", 0),
+    end_sec: numVal("logo-end", 0),
+    x_pct: isCustomLogo ? numVal("logo-x-pct", 88) : null,
+    y_pct: isCustomLogo ? numVal("logo-y-pct", 10) : null,
+  };
+}
+
+function getLegacySnapshotForStore() {
+  return {
+    meta: {
+      id: state.projectId || "proj_default",
+      name: state.projectName || "Dự án 1",
+      video_path: state.videoPath || "",
+      probe: state.probe,
+      no_vocals_path: state.noVocalsPath || "",
+      isolated_vocals_path: state.isolatedVocalsPath || "",
+      extra_audios: state.extraAudios || [],
+      video_clips: state.videoClips || [],
+      blur_shapes: state.blurShapes || [],
+    },
+    segments: state.segments || [],
+    hardsub: getHardsubConfigFromUI(),
+    logo: getLogoConfigFromUI(),
+  };
+}
+
+async function applyRestoredSnapshotToApp(snap, logMessage) {
+  state._applyingHistory = true;
+  try {
+    state.videoClips = snap.videoClips || [];
+    state.segments = snap.segments || [];
+    state.blurShapes = snap.blurShapes || [];
+    if (Array.isArray(snap.extraAudios)) {
+      state.extraAudios = snap.extraAudios;
+      renderExtraAudios();
+    }
+    state.selectedBlurIdx = state.blurShapes.length
+      ? Math.min(Math.max(0, state.selectedBlurIdx), state.blurShapes.length - 1)
+      : -1;
+    state.selectedVideoClipIdx = -1;
+    clearCueSelections();
+    state.selectedCueIdx = -1;
+
+    renderBlurInspector();
+    renderBlurShapesOverlay();
+    renderSubtitleTable();
+    renderMultiTrackTimeline();
+    syncSelectionUI(false);
+    updateSubOverlayPreview();
+    seekAll(Math.min(state.playheadSec || 0, getTimelineDuration()));
+    await persistProjectMeta();
+    const tl = await invoke("update_project_segments", { segments: state.segments });
+    updateMasterWav(tl);
+    if (logMessage) appendLog(logMessage);
+  } finally {
+    state._applyingHistory = false;
+    updateVideoToolButtons();
+  }
+}
+
+window.dubAppBridge = {
+  getLegacySnapshot: getLegacySnapshotForStore,
+  onHistoryStatusChange: () => updateVideoToolButtons(),
+  getPlayheadSec: () => state.playheadSec || 0,
+  seekTo: (sec) => seekAll(sec),
+  setZoomPct: (pct) => setTimelineZoom(pct),
+  splitMainAtPlayhead: () => document.getElementById("btn-split-video")?.click(),
+  selectLegacyCue: (idx) => {
+    if (idx >= 0 && idx < state.segments.length) {
+      state.selectedCueIdx = idx;
+      syncSelectionUI(false);
+      updateSubOverlayPreview();
+    }
+  },
+  selectLegacyBlur: (id) => {
+    const idx = (state.blurShapes || []).findIndex((b) => b.id === id);
+    if (idx >= 0) {
+      state.selectedBlurIdx = idx;
+      renderBlurInspector();
+      renderBlurShapesOverlay();
+    }
+  },
+  applyLayeredChangesToLegacyState: (snap) => applyRestoredSnapshotToApp(snap),
+  pickFile: (filters) => open({ multiple: false, filters }),
+  getMediaInfo: () => ({
+    projectId: state.projectId,
+    projectName: state.projectName,
+    videoPath: state.videoPath,
+    probe: state.probe,
+    videoClips: state.videoClips || [],
+    extraAudios: state.extraAudios || [],
+  }),
+};
+
+const btnSendCapCut = document.getElementById("btn-send-to-capcut");
+if (btnSendCapCut) {
+  let sendingToCapCut = false;
+  btnSendCapCut.addEventListener("click", async () => {
+    if (sendingToCapCut) return;
+    if (!state.videoPath && !state.videoClips.length) {
+      return alert("Hãy nhập video trước!");
+    }
+    if (!(await bakeEditedVideoIfNeeded())) return;
+
+    sendingToCapCut = true;
+    btnSendCapCut.disabled = true;
+    const oldLabel = btnSendCapCut.textContent;
+    btnSendCapCut.textContent = "Đang đẩy...";
+    beginProgress("Đang tạo dự án CapCut trên máy...");
+    try {
+      const resp = await invoke("export_to_capcut_draft", {
+        request: {
+          project_name: state.projectName || "AI_Dubbing",
+          video_path: state.videoPath,
+          master_wav_path: state.masterWavPath || null,
+          no_vocals_path: state.noVocalsPath || null,
+          orig_audio_volume: numVal("vol-orig", 0.15),
+          dub_audio_volume: numVal("vol-dub", 1.0),
+          segments: state.segments || [],
+        },
+      });
+      setProgress(100, 100, `Đã đẩy dự án "${resp.draft_name}" sang CapCut!`);
+      appendLog(`CapCut Draft: ${resp.draft_dir} (${resp.voice_clips} voice, ${resp.subtitle_cues} phụ đề)`);
+      alert(
+        `Đã đẩy sang CapCut thành công!\n\n` +
+        `Tên dự án: ${resp.draft_name}\n` +
+        `• Voice AI: ${resp.voice_clips} clip\n` +
+        `• Phụ đề: ${resp.subtitle_cues} câu\n` +
+        `• Thư mục: ${resp.draft_dir}\n\n` +
+        `(Nếu CapCut đang mở sẵn, hãy tắt mở lại CapCut để thấy dự án mới ở đầu danh sách.)`
+      );
+    } catch (e) {
+      failProgress(`Lỗi đẩy CapCut: ${e}`);
+      alert(`Lỗi đẩy sang CapCut: ${e}`);
+      appendLog(`Lỗi đẩy CapCut: ${e}`);
+    } finally {
+      sendingToCapCut = false;
+      btnSendCapCut.disabled = false;
+      btnSendCapCut.textContent = oldLabel;
+    }
+  });
+}
+
 async function persistProjectMeta() {
   try {
     const meta = await invoke("save_project_meta", {
@@ -1232,6 +1446,9 @@ async function persistProjectMeta() {
     if (meta.probe) state.probe = meta.probe;
     document.getElementById("current-project-name").textContent = meta.name;
     document.getElementById("proj-rename-input").value = meta.name;
+    if (!state._applyingHistory && window.editorStore && !window.editorStore.pendingLegacyCheckpoint) {
+      window.editorStore.syncFromLegacyMutation(getLegacySnapshotForStore(), { recordHistory: false });
+    }
     updateVideoToolButtons();
   } catch (e) {
     appendLog(`Save project meta error: ${e}`);
@@ -1259,42 +1476,71 @@ function initDefaultVideoClipsFromMeta(meta) {
   return [];
 }
 
-function pushUndoSnapshot() {
+function pushUndoSnapshot(label = "Chỉnh sửa Timeline") {
+  if (state._applyingHistory) return;
+  if (window.editorStore) {
+    window.editorStore.beginLegacyCheckpoint(label);
+  }
   state.undoStack.push({
     videoClips: JSON.parse(JSON.stringify(state.videoClips)),
     segments: JSON.parse(JSON.stringify(state.segments)),
     blurShapes: JSON.parse(JSON.stringify(state.blurShapes || [])),
+    extraAudios: JSON.parse(JSON.stringify(state.extraAudios || [])),
   });
-  if (state.undoStack.length > 25) state.undoStack.shift();
+  if (state.undoStack.length > 120) state.undoStack.shift();
+  state.redoStack = [];
   updateVideoToolButtons();
 }
 
 async function popUndoSnapshot() {
+  if (window.editorStore?.history?.canUndo()) {
+    const res = window.editorStore.undo();
+    if (res) {
+      const legacy = window.editorStore.extractLegacyState(res.state);
+      await applyRestoredSnapshotToApp(legacy, `Đã hoàn tác: ${res.label}`);
+      return;
+    }
+  }
   if (!state.undoStack.length) return;
+  const current = {
+    videoClips: JSON.parse(JSON.stringify(state.videoClips)),
+    segments: JSON.parse(JSON.stringify(state.segments)),
+    blurShapes: JSON.parse(JSON.stringify(state.blurShapes || [])),
+    extraAudios: JSON.parse(JSON.stringify(state.extraAudios || [])),
+  };
+  state.redoStack.push(current);
   const snap = state.undoStack.pop();
-  state.videoClips = snap.videoClips || [];
-  state.segments = snap.segments || [];
-  state.blurShapes = snap.blurShapes || [];
-  state.selectedBlurIdx = state.blurShapes.length ? Math.min(state.selectedBlurIdx, state.blurShapes.length - 1) : -1;
-  state.selectedVideoClipIdx = -1;
-  clearCueSelections();
-  state.selectedCueIdx = -1;
-  renderBlurInspector();
-  renderBlurShapesOverlay();
-  renderSubtitleTable();
-  renderMultiTrackTimeline();
-  syncSelectionUI(false);
-  updateSubOverlayPreview();
-  seekAll(Math.min(state.playheadSec || 0, getTimelineDuration()));
-  await persistProjectMeta();
-  const tl = await invoke("update_project_segments", { segments: state.segments });
-  updateMasterWav(tl);
-  appendLog("Đã hoàn tác thao tác trên Timeline.");
+  await applyRestoredSnapshotToApp(snap, "Đã hoàn tác thao tác trên Timeline.");
+}
+
+async function redoSnapshot() {
+  if (window.editorStore?.history?.canRedo()) {
+    const res = window.editorStore.redo();
+    if (res) {
+      const legacy = window.editorStore.extractLegacyState(res.state);
+      await applyRestoredSnapshotToApp(legacy, `Đã làm lại: ${res.label}`);
+      return;
+    }
+  }
+  if (!state.redoStack.length) return;
+  const current = {
+    videoClips: JSON.parse(JSON.stringify(state.videoClips)),
+    segments: JSON.parse(JSON.stringify(state.segments)),
+    blurShapes: JSON.parse(JSON.stringify(state.blurShapes || [])),
+    extraAudios: JSON.parse(JSON.stringify(state.extraAudios || [])),
+  };
+  state.undoStack.push(current);
+  const snap = state.redoStack.pop();
+  await applyRestoredSnapshotToApp(snap, "Đã làm lại thao tác trên Timeline.");
 }
 
 function updateVideoToolButtons() {
+  const canUndo = Boolean(window.editorStore?.history?.canUndo()) || state.undoStack.length > 0;
+  const canRedo = Boolean(window.editorStore?.history?.canRedo()) || state.redoStack.length > 0;
   const undoBtn = document.getElementById("btn-undo");
-  if (undoBtn) undoBtn.disabled = state.undoStack.length === 0;
+  if (undoBtn) undoBtn.disabled = !canUndo;
+  const redoBtn = document.getElementById("btn-redo");
+  if (redoBtn) redoBtn.disabled = !canRedo;
 
   const bakeBtn = document.getElementById("btn-bake-video");
   if (bakeBtn) bakeBtn.classList.toggle("hidden", !isVideoClipsModified());
@@ -1357,6 +1603,7 @@ function applyProjectState(projResp) {
   lineAuditionEl.pause();
 
   state.undoStack = [];
+  state.redoStack = [];
   state.pendingSeekSec = null;
   state.pendingAutoPlay = false;
   state.playingClipIdx = 0;
@@ -1426,6 +1673,7 @@ function applyProjectState(projResp) {
   updateLogoOverlayPreview();
   fitVideoAspectFrame();
   updatePlayheadVisuals();
+  window.editorStore?.loadOrMigrateProject?.(getLegacySnapshotForStore());
 }
 
 async function attachMediaToCurrentProject(filePath) {
@@ -1897,6 +2145,7 @@ async function bakeEditedVideoIfNeeded() {
 }
 
 document.getElementById("btn-undo").addEventListener("click", popUndoSnapshot);
+document.getElementById("btn-redo")?.addEventListener("click", redoSnapshot);
 document.getElementById("btn-tl-select-all").addEventListener("click", selectAllSegments);
 document.getElementById("btn-toggle-link").addEventListener("click", toggleLinkSubVoice);
 document.getElementById("btn-tl-delete-selected").addEventListener("click", () => {
@@ -1974,11 +2223,17 @@ document.getElementById("btn-cue-render").addEventListener("click", async () => 
 
 // Multi-Track CapCut Timeline + Zoom + Ruler Scrubbing
 function setTimelineZoom(pct) {
-  state.zoomPct = Math.min(800, Math.max(100, pct));
-  document.getElementById("tl-zoom-slider").value = state.zoomPct;
-  document.getElementById("tl-zoom-label").textContent = `${state.zoomPct}%`;
-  timelineCanvas.style.width = `${state.zoomPct}%`;
+  state.zoomPct = Math.min(800, Math.max(25, Math.round(pct)));
+  const slider = document.getElementById("tl-zoom-slider");
+  if (slider) {
+    if (Number(slider.min || 100) > 25) slider.min = "25";
+    slider.value = state.zoomPct;
+  }
+  const lbl = document.getElementById("tl-zoom-label");
+  if (lbl) lbl.textContent = `${state.zoomPct}%`;
+  timelineCanvas.style.width = `${Math.max(100, state.zoomPct)}%`;
   renderMultiTrackTimeline();
+  window.dispatchEvent(new CustomEvent("dub:zoom", { detail: { zoomPct: state.zoomPct } }));
 }
 
 document.getElementById("tl-zoom-slider").addEventListener("input", (e) => {
@@ -2054,15 +2309,35 @@ function renderMultiTrackTimeline() {
       if (seg.wav_path) {
         colorClass = (seg.applied_speedup || 1.0) > 1.05 ? "voice-amber" : "voice-green";
       }
+      const segDur = Math.max(0.05, (seg.end_sec || 0) - (seg.start_sec || 0));
+      const pctPerSec = (seg.start_sec > 0.01 && leftPct > 0)
+        ? (leftPct / seg.start_sec)
+        : (widthPct / segDur);
+      const vStart = Number.isFinite(seg.voice_start_sec) ? seg.voice_start_sec : seg.start_sec;
+      const vDur = (Number.isFinite(seg.final_dur) && seg.final_dur > 0.05) ? seg.final_dur : segDur;
+      const vLeftPct = seg.wav_path && Number.isFinite(pctPerSec) && pctPerSec > 0
+        ? Math.max(0, vStart * pctPerSec)
+        : leftPct;
+      const vWidthPct = seg.wav_path && Number.isFinite(pctPerSec) && pctPerSec > 0
+        ? Math.max(0.5, vDur * pctPerSec)
+        : widthPct;
+      const pulledSec = (seg.start_sec || 0) - vStart;
+      const isPulledEarly = Boolean(seg.wav_path) && pulledSec > 0.05;
+
       voiceClip.className = `track-block ${colorClass}${state.selectedVoiceSet.has(idx) ? " selected-cue" : ""}`;
       voiceClip.dataset.segIdx = idx;
       voiceClip.dataset.track = "voice";
-      voiceClip.style.left = `${leftPct}%`;
-      voiceClip.style.width = `${widthPct}%`;
-      voiceClip.textContent = seg.wav_path ? `${(seg.applied_speedup || 1.0).toFixed(2)}x` : `#${seg.id}`;
-      voiceClip.title = seg.wav_path
-        ? `Voice #${seg.id}: ${seg.final_dur?.toFixed(2) || "?"}s (Tua ${(seg.applied_speedup || 1).toFixed(2)}x)`
-        : `Câu #${seg.id} chưa render OmniVoice`;
+      voiceClip.style.left = `${vLeftPct}%`;
+      voiceClip.style.width = `${vWidthPct}%`;
+      if (seg.wav_path) {
+        const speedLabel = `${(seg.applied_speedup || 1.0).toFixed(2)}x`;
+        voiceClip.textContent = isPulledEarly ? `Kéo sớm · ${speedLabel}` : speedLabel;
+        const earlyNote = isPulledEarly ? ` · Kéo sớm -${pulledSec.toFixed(2)}s` : "";
+        voiceClip.title = `Voice #${seg.id}: ${vStart.toFixed(2)}s -> ${(vStart + vDur).toFixed(2)}s (${vDur.toFixed(2)}s, Tua ${(seg.applied_speedup || 1).toFixed(2)}x${earlyNote})`;
+      } else {
+        voiceClip.textContent = `#${seg.id}`;
+        voiceClip.title = `Câu #${seg.id} chưa render OmniVoice`;
+      }
       trackVoice.appendChild(voiceClip);
     }
   });
@@ -2214,7 +2489,7 @@ function renderMultiTrackTimeline() {
     origClip.style.left = "0%";
     origClip.style.width = "100%";
     origClip.textContent = chkUseNoVocals.checked && state.noVocalsPath
-      ? "✨ Nền SFX đã tách giọng Trung (HDemucs)"
+      ? "✨ Nền SFX đã tách giọng Trung (Vocal AI)"
       : "🔊 Âm thanh gốc Video";
     origClip.addEventListener("click", () => activateRightTab("audio"));
     trackAudio.appendChild(origClip);
@@ -2231,6 +2506,9 @@ function renderMultiTrackTimeline() {
   });
 
   updatePlayheadVisuals();
+  if (!state._applyingHistory) {
+    window.editorStore?.commitLegacyCheckpoint?.(getLegacySnapshotForStore());
+  }
 }
 
 // Timeline Ruler & Playhead Scrubbing
@@ -2613,7 +2891,7 @@ document.getElementById("btn-extract-sub").addEventListener("click", async () =>
   if (!state.videoPath && !state.videoClips.length) return alert("Hãy mở file video/âm thanh trước!");
   if (!(await bakeEditedVideoIfNeeded())) return;
   try {
-    setProgress(5, 100, "Đang giải phóng VRAM & chạy Whisper VAD...");
+    beginProgress("Đang giải phóng VRAM & chạy Whisper VAD...");
     const resp = await invoke("extract_subtitles", {
       mediaPath: state.videoPath,
       modelSize: document.getElementById("whisper-model").value,
@@ -2624,8 +2902,10 @@ document.getElementById("btn-extract-sub").addEventListener("click", async () =>
     renderSubtitleTable();
     renderMultiTrackTimeline();
     selectCue(state.segments.length ? 0 : -1, false);
+    setProgress(100, 100, `Bóc xong ${resp.segments.length} dòng phụ đề (${resp.detected_language}).`);
     refreshSystemStatus();
   } catch (e) {
+    failProgress(`Lỗi bóc phụ đề: ${e}`);
     alert(`Lỗi bóc phụ đề: ${e}`);
     appendLog(`Lỗi Whisper: ${e}`);
   }
@@ -2673,6 +2953,7 @@ document.getElementById("btn-save-srt").addEventListener("click", async () => {
 document.getElementById("btn-translate-all").addEventListener("click", async () => {
   if (!state.segments.length) return alert("Chưa có phụ đề để dịch!");
   try {
+    beginProgress(`Đang dịch ${state.segments.length} câu phụ đề...`);
     const cfg = {
       provider: document.getElementById("tr-provider").value,
       api_key: document.getElementById("tr-api-key").value,
@@ -2689,7 +2970,9 @@ document.getElementById("btn-translate-all").addEventListener("click", async () 
     renderMultiTrackTimeline();
     updateSubOverlayPreview();
     if (state.selectedCueIdx >= 0) selectCue(state.selectedCueIdx, false);
+    setProgress(100, 100, `Đã dịch xong ${state.segments.length} câu qua ${cfg.provider}.`);
   } catch (e) {
+    failProgress(`Lỗi dịch thuật: ${e}`);
     alert(`Lỗi dịch thuật: ${e}`);
     appendLog(`Lỗi dịch: ${e}`);
   }
@@ -2715,9 +2998,9 @@ function buildVoiceProfilePayload() {
     auto_trim: document.getElementById("omni-auto-trim").checked,
     trim_start_sec: numVal("omni-trim-start", 0),
     trim_end_sec: numVal("omni-trim-end", 7.5),
-    max_speedup: numVal("omni-max-speed", 1.35),
-    num_step: parseInt(document.getElementById("omni-num-step").value, 10) || 10,
-    batch_size: parseInt(document.getElementById("omni-batch-size").value, 10) || 8,
+    max_speedup: numVal("omni-max-speed", 1.18),
+    num_step: parseInt(document.getElementById("omni-num-step").value, 10) || 18,
+    batch_size: parseInt(document.getElementById("omni-batch-size").value, 10) || 4,
     base_speed: numVal("omni-speed", 1.0),
     language: document.getElementById("omni-language").value || "vi",
   };
@@ -2791,9 +3074,9 @@ function buildOmniConfig() {
     ref_text: document.getElementById("omni-ref-text").value,
     language: document.getElementById("omni-language").value || "vi",
     base_speed: numVal("omni-speed", 1.0),
-    max_speedup: numVal("omni-max-speed", 1.35),
-    num_step: parseInt(document.getElementById("omni-num-step").value, 10) || 10,
-    batch_size: parseInt(document.getElementById("omni-batch-size").value, 10) || 8,
+    max_speedup: numVal("omni-max-speed", 1.18),
+    num_step: parseInt(document.getElementById("omni-num-step").value, 10) || 18,
+    batch_size: parseInt(document.getElementById("omni-batch-size").value, 10) || 4,
   };
 }
 
@@ -2815,6 +3098,11 @@ async function runBatchOmniVoice(onlyMissing) {
   if (!state.segments.length) return alert("Chưa có phụ đề!");
   try {
     const cfg = buildOmniConfig();
+    beginProgress(
+      onlyMissing
+        ? "Đang kiểm tra các câu thiếu & khởi động OmniVoice..."
+        : `Đang khởi động OmniVoice đọc ${state.segments.length} câu...`
+    );
     const resp = await invoke("render_all_omnivoice", {
       segments: state.segments,
       config: cfg,
@@ -2824,8 +3112,14 @@ async function runBatchOmniVoice(onlyMissing) {
     updateMasterWav(resp.timeline);
     renderSubtitleTable();
     renderMultiTrackTimeline();
+    setProgress(
+      100,
+      100,
+      `Hoàn tất đọc ${resp.timeline.rendered_lines} câu trong ${resp.elapsed_sec.toFixed(1)}s | Master WAV ${resp.timeline.total_duration_sec.toFixed(1)}s`
+    );
     refreshSystemStatus();
   } catch (e) {
+    failProgress(`Lỗi OmniVoice: ${e}`);
     alert(`Lỗi OmniVoice batch: ${e}`);
     appendLog(`Lỗi OmniVoice: ${e}`);
   }
@@ -2838,7 +3132,7 @@ async function handleRenderSingle(idx) {
   try {
     const cfg = buildOmniConfig();
     const seg = state.segments[idx];
-    setProgress(30, 100, `Đang render lại câu #${seg.id}...`);
+    beginProgress(`Đang đọc lại câu #${seg.id}...`);
     const resp = await invoke("render_single_line", {
       segment: seg,
       allSegments: state.segments,
@@ -2852,6 +3146,7 @@ async function handleRenderSingle(idx) {
     setProgress(100, 100, `Đã render lại câu #${seg.id} trong ${resp.elapsed_sec.toFixed(1)}s`);
     refreshSystemStatus();
   } catch (e) {
+    failProgress(`Lỗi render câu lẻ: ${e}`);
     alert(`Lỗi render câu lẻ: ${e}`);
   }
 }
@@ -2876,6 +3171,25 @@ document.getElementById("btn-release-vram").addEventListener("click", async () =
   const msg = await invoke("release_vram");
   setProgress(100, 100, msg);
   refreshSystemStatus();
+});
+
+document.getElementById("btn-clean-workspace").addEventListener("click", async () => {
+  try {
+    const report = await invoke("clean_workspace_junk");
+    const freed = report?.formattedFreed || "0 B";
+    const count = report?.filesRemoved ?? 0;
+    const summary = count > 0
+      ? `Đã dọn ${count} tệp rác (${freed})`
+      : "Workspace đã sạch, không có file rác.";
+    setProgress(100, 100, summary);
+    appendLog(
+      count > 0 && Array.isArray(report?.details) && report.details.length
+        ? `${summary}: ${report.details.join(", ")}`
+        : summary
+    );
+  } catch (e) {
+    alert(`Lỗi dọn rác cache: ${e}`);
+  }
 });
 
 // Logo Picker & Clear
@@ -2931,7 +3245,7 @@ document.getElementById("btn-separate-vocals").addEventListener("click", async (
   if (!state.videoPath && !state.videoClips.length) return alert("Hãy mở file video/âm thanh trước!");
   if (!(await bakeEditedVideoIfNeeded())) return;
   try {
-    setProgress(5, 100, "Đang giải phóng VRAM & chạy AI tách giọng HDemucs...");
+    beginProgress("Đang giải phóng VRAM & nạp model AI tách giọng...");
     const resp = await invoke("separate_video_vocals", { mediaPath: state.videoPath });
     state.noVocalsPath = resp.no_vocals_path;
     state.isolatedVocalsPath = resp.vocals_path;
@@ -2945,13 +3259,18 @@ document.getElementById("btn-separate-vocals").addEventListener("click", async (
     document.getElementById("sep-vocals-player").src = `${convertFileSrc(resp.vocals_path)}?t=${stamp}`;
     document.getElementById("sep-audio-preview-box").classList.remove("hidden");
     chkUseNoVocals.checked = true;
+    const volOrigInput = document.getElementById("vol-orig");
+    if (volOrigInput && parseFloat(volOrigInput.value || "0") <= 0.25) {
+      volOrigInput.value = "0.75";
+    }
     updateLiveVolumes();
     renderMultiTrackTimeline();
     setProgress(100, 100, `Đã tách giọng Trung xong trong ${resp.elapsed_sec.toFixed(1)}s!`);
     refreshSystemStatus();
   } catch (e) {
-    alert(`Lỗi tách giọng HDemucs: ${e}`);
-    appendLog(`Lỗi HDemucs: ${e}`);
+    failProgress(`Lỗi tách giọng AI: ${e}`);
+    alert(`Lỗi tách giọng AI: ${e}`);
+    appendLog(`Lỗi tách giọng AI: ${e}`);
   }
 });
 
@@ -3055,11 +3374,13 @@ async function handleExportMp4() {
   };
 
   try {
+    beginProgress("Đang chuẩn bị render & xuất MP4...");
     const saved = await invoke("export_video", { config: cfg });
     setProgress(100, 100, `Xuất MP4 thành công: ${saved}`);
     appendLog(`Đã xuất xong MP4: ${saved}`);
     alert(`Xuất video thành công!\n${saved}`);
   } catch (e) {
+    failProgress(`Lỗi xuất video: ${e}`);
     alert(`Lỗi xuất video: ${e}`);
     appendLog(`Lỗi xuất MP4: ${e}`);
   }

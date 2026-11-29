@@ -35,6 +35,8 @@ pub struct SrtSegment {
     pub final_dur: Option<f64>,
     pub applied_speedup: Option<f64>,
     #[serde(default)]
+    pub voice_start_sec: Option<f64>,
+    #[serde(default)]
     pub hide_sub: bool,
     #[serde(default)]
     pub hide_voice: bool,
@@ -273,6 +275,8 @@ pub struct RenderLineResult {
     pub final_dur: f64,
     pub target_dur: f64,
     pub applied_speedup: f64,
+    #[serde(default)]
+    pub voice_start: Option<f64>,
     pub log: String,
 }
 

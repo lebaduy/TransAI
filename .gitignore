@@ -3,4 +3,9 @@ dist_share/
 workspace_data/
 backups/
 node_modules/
+opencut-web/node_modules/
+opencut-web/dist/
+AI_Dubbing_Studio_Share.zip
+installer/*.exe
 *.old.exe
+*.old_*.exe

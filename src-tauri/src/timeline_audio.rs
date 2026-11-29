@@ -67,12 +67,13 @@ pub fn read_wav_mono_24k(path: &Path) -> Result<Vec<f32>> {
 }
 
 pub fn apply_micro_fade(samples: &mut [f32], sample_rate: u32) {
-    let fade_len = ((sample_rate as f32 * 0.005).round() as usize).min(samples.len() / 2);
+    let fade_len = ((sample_rate as f32 * 0.008).round() as usize).min(samples.len() / 2);
     if fade_len == 0 {
         return;
     }
     for i in 0..fade_len {
-        let gain = i as f32 / fade_len as f32;
+        let t = i as f32 / fade_len as f32;
+        let gain = 0.5 * (1.0 - (std::f32::consts::PI * t).cos());
         samples[i] *= gain;
         let tail_idx = samples.len() - 1 - i;
         samples[tail_idx] *= gain;
@@ -132,6 +133,122 @@ pub fn reconcile_segments_with_disk(lines_dir: &Path, segments: &mut [SrtSegment
     recovered
 }
 
+#[inline]
+fn round3(v: f64) -> f64 {
+    (v * 1000.0).round() / 1000.0
+}
+
+/// Compute elastic start times (in seconds) for chronologically ordered active segments.
+/// If a previous segment ended early and left breathing room (`<= 2.2s`), a tight following segment
+/// can pull its start earlier for natural continuous speech instead of forcing harsh speedup.
+pub fn compute_elastic_voice_starts(ordered_active: &[(&SrtSegment, f64)]) -> Vec<f64> {
+    let n = ordered_active.len();
+    if n == 0 {
+        return Vec::new();
+    }
+
+    const MIN_GAP: f64 = 0.045;
+    const SCENE_BREAK: f64 = 2.20;
+    const MAX_EARLY_PULL: f64 = 2.20;
+
+    let mut latest_end = vec![0.0_f64; n];
+    latest_end[n - 1] = ordered_active[n - 1]
+        .0
+        .end_sec
+        .max(ordered_active[n - 1].0.start_sec + ordered_active[n - 1].1)
+        + 1.5;
+
+    for i in (0..n.saturating_sub(1)).rev() {
+        let (seg, _) = ordered_active[i];
+        let (next_seg, next_dur) = ordered_active[i + 1];
+        if next_seg.start_sec - seg.end_sec > SCENE_BREAK {
+            latest_end[i] = (next_seg.start_sec - MIN_GAP).max(seg.end_sec);
+        } else {
+            let max_next_finish = latest_end[i + 1];
+            // Keep next_seg anchored at or before next_seg.start_sec so tight cues borrow prior spare room
+            // instead of needlessly pushing the next subtitle late.
+            let next_latest_start = (max_next_finish - next_dur).min(next_seg.start_sec);
+            let soft_limit = (next_seg.start_sec - MIN_GAP).max(seg.start_sec + 0.15);
+            latest_end[i] = (next_latest_start - MIN_GAP).clamp(seg.start_sec + 0.15, soft_limit);
+        }
+    }
+
+    let mut starts = Vec::with_capacity(n);
+    let mut prev_actual_end = 0.0_f64;
+
+    for i in 0..n {
+        let (seg, dur) = ordered_active[i];
+        let nom_start = seg.start_sec.max(0.0);
+
+        let mut start = if i == 0 {
+            nom_start
+        } else if nom_start < prev_actual_end + 0.04 {
+            // Avoid collision with previous utterance
+            prev_actual_end + 0.04
+        } else if let Some(vs) = seg.voice_start_sec {
+            // Respect sidecar-computed elastic start if collision-free and reasonable
+            vs.clamp(prev_actual_end + MIN_GAP, nom_start)
+        } else {
+            let (prev_seg, _) = ordered_active[i - 1];
+            let gap_from_prev_sub = nom_start - prev_seg.end_sec;
+            if gap_from_prev_sub <= SCENE_BREAK
+                && prev_actual_end + MIN_GAP < nom_start
+                && nom_start + dur > latest_end[i] + 0.05
+            {
+                let earliest = (prev_actual_end + MIN_GAP)
+                    .max(prev_seg.start_sec + 0.20)
+                    .max(nom_start - MAX_EARLY_PULL);
+                let needed_pull = (nom_start + dur) - latest_end[i];
+                let mut pulled = (nom_start - needed_pull).max(earliest);
+                if pulled - (prev_actual_end + MIN_GAP) < 0.22 {
+                    pulled = (prev_actual_end + 0.055).min(nom_start);
+                }
+                pulled.max(0.0)
+            } else {
+                nom_start
+            }
+        };
+
+        if i > 0 && start < prev_actual_end + 0.04 {
+            start = prev_actual_end + 0.04;
+        }
+        starts.push(round3(start));
+        prev_actual_end = start + dur.max(0.01);
+    }
+
+    starts
+}
+
+pub fn assign_elastic_voice_starts(segments: &mut [SrtSegment]) {
+    let mut entries: Vec<(usize, f64, usize, f64)> = segments
+        .iter()
+        .enumerate()
+        .filter_map(|(orig_idx, seg)| {
+            if seg.hide_voice {
+                return None;
+            }
+            let wav_dur = seg.final_dur.or_else(|| {
+                seg.wav_path
+                    .as_deref()
+                    .and_then(|p| read_wav_mono_24k(Path::new(p)).ok())
+                    .map(|samples| samples.len() as f64 / TARGET_SAMPLE_RATE as f64)
+            });
+            wav_dur.map(|d| (orig_idx, seg.start_sec, seg.id, d.max(0.05)))
+        })
+        .collect();
+
+    entries.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.2.cmp(&b.2)));
+    let refs: Vec<(&SrtSegment, f64)> = entries
+        .iter()
+        .map(|&(idx, _, _, d)| (&segments[idx], d))
+        .collect();
+    let planned = compute_elastic_voice_starts(&refs);
+
+    for (k, &(orig_idx, _, _, _)) in entries.iter().enumerate() {
+        segments[orig_idx].voice_start_sec = Some(planned[k]);
+    }
+}
+
 pub fn assemble_timeline_wav(
     segments: &[SrtSegment],
     output_wav: &Path,
@@ -141,20 +258,15 @@ pub fn assemble_timeline_wav(
     }
 
     let mut ordered = segments.to_vec();
-    ordered.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
+    ordered.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec).then(a.id.cmp(&b.id)));
 
-    let last_end = ordered
-        .iter()
-        .map(|s| s.end_sec.max(0.0))
-        .fold(0.0f64, f64::max);
-    let initial_len = (((last_end + 3.0) * TARGET_SAMPLE_RATE as f64).ceil() as usize).max(24_000);
-    let mut timeline = vec![0.0f32; initial_len];
+    struct LoadedClip<'a> {
+        seg: &'a SrtSegment,
+        samples: Vec<f32>,
+        dur_sec: f64,
+    }
 
-    let gap_samples = (0.04 * TARGET_SAMPLE_RATE as f64) as usize;
-    let mut actual_end_sample = 0usize;
-    let mut rendered_lines = 0usize;
-    let mut adjusted_overlaps = 0usize;
-
+    let mut loaded: Vec<LoadedClip<'_>> = Vec::new();
     for seg in &ordered {
         if seg.hide_voice {
             continue;
@@ -171,18 +283,46 @@ pub fn assemble_timeline_wav(
             continue;
         }
         apply_micro_fade(&mut chunk, TARGET_SAMPLE_RATE);
+        let dur_sec = chunk.len() as f64 / TARGET_SAMPLE_RATE as f64;
+        loaded.push(LoadedClip {
+            seg,
+            samples: chunk,
+            dur_sec,
+        });
+    }
 
-        let mut start_idx = (seg.start_sec.max(0.0) * TARGET_SAMPLE_RATE as f64).round() as usize;
+    let refs: Vec<(&SrtSegment, f64)> = loaded.iter().map(|c| (c.seg, c.dur_sec)).collect();
+    let planned_starts = compute_elastic_voice_starts(&refs);
+
+    let last_end = ordered
+        .iter()
+        .map(|s| s.end_sec.max(0.0))
+        .fold(0.0f64, f64::max);
+    let initial_len = (((last_end + 3.0) * TARGET_SAMPLE_RATE as f64).ceil() as usize).max(24_000);
+    let mut timeline = vec![0.0f32; initial_len];
+
+    let gap_samples = (0.04 * TARGET_SAMPLE_RATE as f64) as usize;
+    let mut actual_end_sample = 0usize;
+    let mut rendered_lines = 0usize;
+    let mut adjusted_overlaps = 0usize;
+
+    for (idx, clip) in loaded.into_iter().enumerate() {
+        let planned_s = planned_starts.get(idx).copied().unwrap_or(clip.seg.start_sec);
+        let mut start_idx = (planned_s.max(0.0) * TARGET_SAMPLE_RATE as f64).round() as usize;
+        let nom_idx = (clip.seg.start_sec.max(0.0) * TARGET_SAMPLE_RATE as f64).round() as usize;
         if start_idx < actual_end_sample {
             start_idx = actual_end_sample + gap_samples;
+        }
+        if start_idx > nom_idx + 120 {
             adjusted_overlaps += 1;
         }
-        let end_idx = start_idx + chunk.len();
+
+        let end_idx = start_idx + clip.samples.len();
         if end_idx > timeline.len() {
             timeline.resize(end_idx + TARGET_SAMPLE_RATE as usize, 0.0);
         }
 
-        for (offset, sample) in chunk.iter().enumerate() {
+        for (offset, sample) in clip.samples.iter().enumerate() {
             timeline[start_idx + offset] += *sample;
         }
         actual_end_sample = end_idx;
@@ -232,7 +372,8 @@ pub async fn retime_single_wav_with_ffmpeg(
     }
     filters.push(format!("atempo={rem:.4}"));
 
-    let mut cmd = Command::new("ffmpeg");
+    let ffmpeg_bin = crate::models::resolve_tool_bin("ffmpeg");
+    let mut cmd = Command::new(&ffmpeg_bin);
     configure_tokio_cmd_no_window(&mut cmd);
     cmd.arg("-y")
         .arg("-loglevel")
@@ -348,6 +489,67 @@ mod tests {
         assert!(segs[0].wav_path.as_deref().unwrap().ends_with("line_0001.wav"));
         assert_eq!(segs[0].final_dur, Some(1.0));
         assert_eq!(segs[1].final_dur, Some(0.5));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_elastic_pull_forward_borrows_previous_spare_time() {
+        let tmp = std::env::temp_dir().join("ai_dub_elastic_pull_test");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let clip1 = tmp.join("c1.wav");
+        let clip2 = tmp.join("c2.wav");
+        let clip3 = tmp.join("c3.wav");
+        // Cue 1 (0..3.0s) finishes in 1.0s leaving ~2.0s spare!
+        // Cue 2 (3.0..4.0s) speaks for 1.8s, right before Cue 3 (4.1..5.5s).
+        write_test_wav(&clip1, &vec![0.25; 24_000]);
+        write_test_wav(&clip2, &vec![0.25; 43_200]);
+        write_test_wav(&clip3, &vec![0.25; 24_000]);
+
+        let mut segs = vec![
+            SrtSegment {
+                id: 1,
+                start_sec: 0.0,
+                end_sec: 3.0,
+                original_text: "1".into(),
+                translated_text: "Ngắn".into(),
+                wav_path: Some(clip1.to_string_lossy().to_string()),
+                final_dur: Some(1.0),
+                ..Default::default()
+            },
+            SrtSegment {
+                id: 2,
+                start_sec: 3.0,
+                end_sec: 4.0,
+                original_text: "2".into(),
+                translated_text: "Câu hơi dài cần kéo lên trước".into(),
+                wav_path: Some(clip2.to_string_lossy().to_string()),
+                final_dur: Some(1.8),
+                ..Default::default()
+            },
+            SrtSegment {
+                id: 3,
+                start_sec: 4.1,
+                end_sec: 5.5,
+                original_text: "3".into(),
+                translated_text: "Tiếp theo".into(),
+                wav_path: Some(clip3.to_string_lossy().to_string()),
+                final_dur: Some(1.0),
+                ..Default::default()
+            },
+        ];
+
+        assign_elastic_voice_starts(&mut segs);
+        let vs2 = segs[1].voice_start_sec.unwrap();
+        assert!(vs2 < 2.4, "Expected Cue 2 to pull earlier from 3.0s, got {vs2}");
+        assert!(vs2 >= 1.045, "Cue 2 must stay after Cue 1 end + gap, got {vs2}");
+
+        let out_wav = tmp.join("elastic.wav");
+        let summary = assemble_timeline_wav(&segs, &out_wav).unwrap();
+        assert_eq!(summary.rendered_lines, 3);
+        assert_eq!(summary.adjusted_overlaps, 0);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

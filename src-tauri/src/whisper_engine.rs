@@ -249,6 +249,7 @@ pub fn split_long_segments(segments: &[SrtSegment], max_chars: usize) -> Vec<Srt
                 applied_speedup: None,
                 hide_sub: seg.hide_sub,
                 hide_voice: seg.hide_voice,
+                ..Default::default()
             });
             cursor = next_end;
         }

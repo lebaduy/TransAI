@@ -26,7 +26,74 @@ struct BatchSegmentPayload<'a> {
     id: usize,
     start: f64,
     end: f64,
+    next_start: f64,
+    prev_sub_start: f64,
+    prev_sub_end: f64,
+    prev_voice_end: f64,
     text: &'a str,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct NeighborWindow {
+    pub prev_voice_end: f64,
+    pub prev_sub_start: f64,
+    pub prev_sub_end: f64,
+    pub next_start: f64,
+}
+
+pub fn compute_neighbor_window_map(
+    all_segments: &[SrtSegment],
+) -> std::collections::HashMap<usize, NeighborWindow> {
+    let mut active: Vec<&SrtSegment> = all_segments
+        .iter()
+        .filter(|s| {
+            !s.hide_voice
+                && (!s.translated_text.trim().is_empty() || !s.original_text.trim().is_empty())
+        })
+        .collect();
+    active.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec).then(a.id.cmp(&b.id)));
+
+    let mut map = std::collections::HashMap::with_capacity(active.len());
+    let mut running_prev_end = 0.0_f64;
+
+    for (idx, seg) in active.iter().enumerate() {
+        let next_start = if idx + 1 < active.len() {
+            active[idx + 1].start_sec.max(seg.end_sec + 0.05)
+        } else {
+            seg.end_sec + 1.5
+        };
+
+        let (prev_sub_start, prev_sub_end, prev_voice_end) = if idx > 0 {
+            let p = active[idx - 1];
+            (p.start_sec.max(0.0), p.end_sec.max(p.start_sec), running_prev_end)
+        } else {
+            (0.0, 0.0, 0.0)
+        };
+
+        map.insert(
+            seg.id,
+            NeighborWindow {
+                prev_voice_end,
+                prev_sub_start,
+                prev_sub_end,
+                next_start,
+            },
+        );
+
+        let cur_start = seg.voice_start_sec.unwrap_or(seg.start_sec).max(0.0);
+        let cur_dur = seg
+            .final_dur
+            .unwrap_or_else(|| (seg.end_sec - seg.start_sec).max(0.15));
+        running_prev_end = (cur_start + cur_dur).max(running_prev_end);
+    }
+    map
+}
+
+pub fn compute_next_start_map(all_segments: &[SrtSegment]) -> std::collections::HashMap<usize, f64> {
+    compute_neighbor_window_map(all_segments)
+        .into_iter()
+        .map(|(id, w)| (id, w.next_start))
+        .collect()
 }
 
 pub struct OmniVoiceBridge {
@@ -214,11 +281,17 @@ impl OmniVoiceBridge {
         &mut self,
         app: &AppHandle,
         segments: &[SrtSegment],
+        all_segments: &[SrtSegment],
         cfg: &OmniRenderConfig,
         out_dir: &Path,
     ) -> Result<(Vec<RenderLineResult>, f64)> {
         self.ensure_running(app).await?;
         let url = format!("{}/render_batch", self.base_url);
+        let neighbor_map = compute_neighbor_window_map(if all_segments.is_empty() {
+            segments
+        } else {
+            all_segments
+        });
         let payload_segs: Vec<BatchSegmentPayload<'_>> = segments
             .iter()
             .filter_map(|s| {
@@ -230,10 +303,20 @@ impl OmniVoiceBridge {
                 if txt.is_empty() {
                     None
                 } else {
+                    let nw = neighbor_map.get(&s.id).copied().unwrap_or(NeighborWindow {
+                        prev_voice_end: 0.0,
+                        prev_sub_start: 0.0,
+                        prev_sub_end: 0.0,
+                        next_start: s.end_sec + 1.5,
+                    });
                     Some(BatchSegmentPayload {
                         id: s.id,
                         start: s.start_sec,
                         end: s.end_sec,
+                        next_start: nw.next_start,
+                        prev_sub_start: nw.prev_sub_start,
+                        prev_sub_end: nw.prev_sub_end,
+                        prev_voice_end: nw.prev_voice_end,
                         text: txt,
                     })
                 }
@@ -267,6 +350,7 @@ impl OmniVoiceBridge {
         &mut self,
         app: &AppHandle,
         seg: &SrtSegment,
+        neighbor: NeighborWindow,
         cfg: &OmniRenderConfig,
         out_dir: &Path,
     ) -> Result<(RenderLineResult, f64)> {
@@ -290,6 +374,10 @@ impl OmniVoiceBridge {
                 "id": seg.id,
                 "start": seg.start_sec,
                 "end": seg.end_sec,
+                "next_start": neighbor.next_start.max(seg.end_sec + 0.05),
+                "prev_sub_start": neighbor.prev_sub_start,
+                "prev_sub_end": neighbor.prev_sub_end,
+                "prev_voice_end": neighbor.prev_voice_end,
                 "text": txt,
             }
         });

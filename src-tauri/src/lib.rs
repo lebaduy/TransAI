@@ -1,10 +1,14 @@
+#![recursion_limit = "256"]
+
 pub mod ai_translator;
+pub mod capcut_exporter;
 pub mod ffmpeg_editor;
 pub mod models;
 pub mod omnivoice_bridge;
 pub mod timeline_audio;
 pub mod vocal_separator;
 pub mod whisper_engine;
+pub mod workspace_optimizer;
 
 use models::{
     configure_tokio_cmd_no_window, ExtraAudioTrack, ExtractSubtitlesResponse, GlossaryEntry,
@@ -380,7 +384,7 @@ async fn extract_subtitles(
         "dub://progress",
         ProgressEvent {
             stage: "whisper".to_string(),
-            done: 0,
+            done: 5,
             total: 100,
             message: format!("Đang khởi chạy Whisper ({model_size}) + VAD..."),
         },
@@ -555,14 +559,29 @@ async fn translate_srt_batch(
     segments: Vec<SrtSegment>,
     config: TranslateConfig,
 ) -> Result<Vec<SrtSegment>, String> {
+    let total_lines = segments.len();
+    let _ = app.emit(
+        "dub://progress",
+        ProgressEvent {
+            stage: "translate".to_string(),
+            done: 5,
+            total: 100,
+            message: format!("Đang gửi {} câu phụ đề sang {}...", total_lines, config.provider),
+        },
+    );
     let app_prog = app.clone();
     let translated = ai_translator::translate_segments(&segments, &config, move |done, total, msg| {
+        let pct = if total > 0 {
+            10 + ((done * 85) / total).min(85)
+        } else {
+            10
+        };
         let _ = app_prog.emit(
             "dub://progress",
             ProgressEvent {
                 stage: "translate".to_string(),
-                done,
-                total,
+                done: pct,
+                total: 100,
                 message: msg.clone(),
             },
         );
@@ -571,6 +590,15 @@ async fn translate_srt_batch(
     .await
     .map_err(|e| e.to_string())?;
     save_session_segments(&state.project_dir(), &translated).await;
+    let _ = app.emit(
+        "dub://progress",
+        ProgressEvent {
+            stage: "translate".to_string(),
+            done: 100,
+            total: 100,
+            message: format!("Đã dịch xong {}/{} câu qua {}", translated.len(), total_lines, config.provider),
+        },
+    );
     Ok(translated)
 }
 
@@ -613,6 +641,15 @@ async fn render_all_omnivoice(
     config: OmniRenderConfig,
     only_missing: Option<bool>,
 ) -> Result<RenderAllResponse, String> {
+    let _ = app.emit(
+        "dub://progress",
+        ProgressEvent {
+            stage: "omnivoice".to_string(),
+            done: 5,
+            total: 100,
+            message: "Đang khởi động OmniVoice FP16 & kiểm tra VRAM...".to_string(),
+        },
+    );
     let _gpu_guard = state.gpu_mutex.lock().await;
     *state.active_vram_owner.lock().await = "OmniVoice (FP16)".to_string();
 
@@ -640,11 +677,20 @@ async fn render_all_omnivoice(
     };
 
     let (results, elapsed_sec) = if target_segments.is_empty() {
+        let _ = app.emit(
+            "dub://progress",
+            ProgressEvent {
+                stage: "omnivoice".to_string(),
+                done: 90,
+                total: 100,
+                message: "Các câu đã có giọng sẵn, đang ghép Timeline WAV...".to_string(),
+            },
+        );
         (Vec::new(), 0.0)
     } else {
         let render_res = {
             let mut omni = state.omnivoice.lock().await;
-            omni.render_batch(&app, &target_segments, &config, &lines_dir)
+            omni.render_batch(&app, &target_segments, &updated_segments, &config, &lines_dir)
                 .await
         };
 
@@ -664,10 +710,12 @@ async fn render_all_omnivoice(
             seg.raw_dur = Some(r.raw_dur);
             seg.final_dur = Some(r.final_dur);
             seg.applied_speedup = Some(r.applied_speedup);
+            seg.voice_start_sec = r.voice_start;
             seg.hide_voice = false;
             let _ = app.emit("dub://log", r.log);
         }
     }
+    timeline_audio::assign_elastic_voice_starts(&mut updated_segments);
 
     let master_path = state.master_dub_wav();
     let proj_dir = state.project_dir();
@@ -684,8 +732,8 @@ async fn render_all_omnivoice(
         "dub://progress",
         ProgressEvent {
             stage: "omnivoice".to_string(),
-            done: updated_segments.len(),
-            total: updated_segments.len(),
+            done: 100,
+            total: 100,
             message: format!(
                 "Hoàn tất {} câu trong {:.1}s | Master WAV {:.1}s",
                 timeline.rendered_lines, elapsed_sec, timeline.total_duration_sec
@@ -708,6 +756,15 @@ async fn render_single_line(
     all_segments: Vec<SrtSegment>,
     config: OmniRenderConfig,
 ) -> Result<RenderSingleResponse, String> {
+    let _ = app.emit(
+        "dub://progress",
+        ProgressEvent {
+            stage: "omnivoice".to_string(),
+            done: 8,
+            total: 100,
+            message: format!("Đang chuẩn bị đọc lại câu #{}...", segment.id),
+        },
+    );
     let _gpu_guard = state.gpu_mutex.lock().await;
     *state.active_vram_owner.lock().await = "OmniVoice (FP16)".to_string();
 
@@ -716,9 +773,19 @@ async fn render_single_line(
         .await
         .map_err(|e| e.to_string())?;
 
+    let neighbor = omnivoice_bridge::compute_neighbor_window_map(&all_segments)
+        .get(&segment.id)
+        .copied()
+        .unwrap_or(omnivoice_bridge::NeighborWindow {
+            prev_voice_end: 0.0,
+            prev_sub_start: 0.0,
+            prev_sub_end: 0.0,
+            next_start: segment.end_sec + 1.5,
+        });
+
     let (result, elapsed_sec) = {
         let mut omni = state.omnivoice.lock().await;
-        omni.render_single(&app, &segment, &config, &lines_dir)
+        omni.render_single(&app, &segment, neighbor, &config, &lines_dir)
             .await
             .map_err(|e| e.to_string())?
     };
@@ -730,6 +797,7 @@ async fn render_single_line(
     updated_seg.raw_dur = Some(result.raw_dur);
     updated_seg.final_dur = Some(result.final_dur);
     updated_seg.applied_speedup = Some(result.applied_speedup);
+    updated_seg.voice_start_sec = result.voice_start;
     updated_seg.hide_voice = false;
 
     let mut stitched_list = all_segments;
@@ -742,10 +810,15 @@ async fn render_single_line(
     let lines_dir_rec = lines_dir.clone();
     stitched_list = tokio::task::spawn_blocking(move || {
         timeline_audio::reconcile_segments_with_disk(&lines_dir_rec, &mut stitched_list);
+        timeline_audio::assign_elastic_voice_starts(&mut stitched_list);
         stitched_list
     })
     .await
     .map_err(|e| e.to_string())?;
+
+    if let Some(found) = stitched_list.iter().find(|s| s.id == updated_seg.id) {
+        updated_seg = found.clone();
+    }
 
     let proj_dir = state.project_dir();
     save_session_segments(&proj_dir, &stitched_list).await;
@@ -756,6 +829,16 @@ async fn render_single_line(
     .await
     .map_err(|e| e.to_string())?
     .map_err(|e| e.to_string())?;
+
+    let _ = app.emit(
+        "dub://progress",
+        ProgressEvent {
+            stage: "omnivoice".to_string(),
+            done: 100,
+            total: 100,
+            message: format!("Đã đọc lại câu #{} trong {:.1}s", updated_seg.id, elapsed_sec),
+        },
+    );
 
     Ok(RenderSingleResponse {
         segment: updated_seg,
@@ -773,6 +856,7 @@ async fn restitch_timeline_only(
     let segs = tokio::task::spawn_blocking(move || {
         let mut s = segments;
         timeline_audio::reconcile_segments_with_disk(&lines_dir, &mut s);
+        timeline_audio::assign_elastic_voice_starts(&mut s);
         s
     })
     .await
@@ -814,7 +898,7 @@ async fn separate_video_vocals(
         let mut omni = state.omnivoice.lock().await;
         let _ = omni.unload_and_stop().await;
     }
-    *state.active_vram_owner.lock().await = "HDemucs (CUDA)".to_string();
+    *state.active_vram_owner.lock().await = "Vocal AI (CUDA)".to_string();
 
     let proj_dir = state.project_dir();
     let app_prog = app.clone();
@@ -1013,6 +1097,7 @@ async fn update_project_segments_inner(
         let mut s = segments;
         let count = timeline_audio::reconcile_segments_with_disk(&ldir_cleanup, &mut s);
         if count > 0 {
+            timeline_audio::assign_elastic_voice_starts(&mut s);
             let tl = timeline_audio::assemble_timeline_wav(&s, &master_path)
                 .map_err(|e| e.to_string())?;
             Ok((s, Some(tl)))
@@ -1176,6 +1261,205 @@ async fn update_project_segments(
     update_project_segments_inner(&state, segments).await
 }
 
+fn read_atomic_text(dir: &Path, filename: &str) -> Result<Option<String>, String> {
+    let path = dir.join(filename);
+    if !path.is_file() {
+        return Ok(None);
+    }
+    std::fs::read_to_string(&path).map(Some).map_err(|e| format!("Không đọc được {filename}: {e}"))
+}
+
+fn write_atomic_text(dir: &Path, filename: &str, content: &str) -> Result<(), String> {
+    std::fs::create_dir_all(dir)
+        .map_err(|e| format!("Không tạo được thư mục lưu trữ: {e}"))?;
+    let path = dir.join(filename);
+    let tmp = dir.join(format!("{filename}.tmp"));
+    std::fs::write(&tmp, content.as_bytes())
+        .map_err(|e| format!("Lỗi ghi {filename}.tmp: {e}"))?;
+    std::fs::rename(&tmp, &path)
+        .map_err(|e| format!("Lỗi cập nhật {filename}: {e}"))?;
+    Ok(())
+}
+
+fn load_workspace_config_inner(root_dir: &Path) -> Result<Option<String>, String> {
+    read_atomic_text(root_dir, "workspace_layout.json")
+}
+
+fn save_workspace_config_inner(root_dir: &Path, json: &str) -> Result<(), String> {
+    write_atomic_text(root_dir, "workspace_layout.json", json)
+}
+
+fn load_layered_project_inner(proj_dir: &Path) -> Result<Option<String>, String> {
+    read_atomic_text(proj_dir, "project_v2.json")
+}
+
+fn save_layered_project_inner(proj_dir: &Path, json: &str) -> Result<(), String> {
+    write_atomic_text(proj_dir, "project_v2.json", json)
+}
+
+#[tauri::command]
+async fn load_workspace_config(state: State<'_, AppState>) -> Result<Option<String>, String> {
+    load_workspace_config_inner(&state.root_dir)
+}
+
+#[tauri::command]
+async fn save_workspace_config(state: State<'_, AppState>, json: String) -> Result<(), String> {
+    save_workspace_config_inner(&state.root_dir, &json)
+}
+
+#[tauri::command]
+async fn load_layered_project(state: State<'_, AppState>) -> Result<Option<String>, String> {
+    load_layered_project_inner(&state.project_dir())
+}
+
+#[tauri::command]
+async fn save_layered_project(state: State<'_, AppState>, json: String) -> Result<(), String> {
+    save_layered_project_inner(&state.project_dir(), &json)
+}
+
+#[tauri::command]
+async fn get_video_filmstrip(
+    state: State<'_, AppState>,
+    video_path: String,
+    count: Option<u32>,
+) -> Result<Vec<String>, String> {
+    let trimmed = video_path.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    ffmpeg_editor::extract_video_filmstrip(
+        Path::new(trimmed),
+        &state.root_dir.join("cache"),
+        count.unwrap_or(16),
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn begin_native_export_file(
+    state: State<'_, AppState>,
+    ext: Option<String>,
+) -> Result<String, String> {
+    let cache_dir = state.root_dir.join("cache");
+    tokio::fs::create_dir_all(&cache_dir)
+        .await
+        .map_err(|e| e.to_string())?;
+    let clean_ext = ext
+        .unwrap_or_else(|| "mp4".to_string())
+        .trim()
+        .trim_start_matches('.')
+        .to_lowercase();
+    let suffix = if clean_ext == "webm" { "webm" } else { "mp4" };
+    let path = cache_dir.join(format!("opencut_raw_{}.{suffix}", now_ms()));
+    tokio::fs::write(&path, &[])
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(path.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+async fn append_native_export_chunk(
+    temp_path: String,
+    chunk_b64: String,
+) -> Result<u64, String> {
+    let bytes = ffmpeg_editor::decode_base64_chunk(&chunk_b64).map_err(|e| e.to_string())?;
+    tokio::task::spawn_blocking(move || -> Result<u64, String> {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&temp_path)
+            .map_err(|e| e.to_string())?;
+        f.write_all(&bytes).map_err(|e| e.to_string())?;
+        f.flush().map_err(|e| e.to_string())?;
+        Ok(bytes.len() as u64)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn finalize_native_export_video(
+    temp_path: String,
+    output_path: String,
+    format: String,
+) -> Result<String, String> {
+    let src = PathBuf::from(&temp_path);
+    let dst = PathBuf::from(&output_path);
+    if !src.is_file() {
+        return Err("Không tìm thấy file video tạm để xuất.".to_string());
+    }
+
+    let result = if format.trim().eq_ignore_ascii_case("webm") {
+        if let Some(parent) = dst.parent() {
+            if !parent.as_os_str().is_empty() {
+                tokio::fs::create_dir_all(parent)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        if tokio::fs::rename(&src, &dst).await.is_err() {
+            tokio::fs::copy(&src, &dst)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(output_path)
+    } else {
+        ffmpeg_editor::normalize_mp4_for_windows(&src, &dst)
+            .await
+            .map(|_| output_path)
+            .map_err(|e| e.to_string())
+    };
+
+    let _ = tokio::fs::remove_file(&src).await;
+    result
+}
+
+#[tauri::command]
+async fn export_to_capcut_draft(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    mut request: capcut_exporter::CapCutExportRequest,
+) -> Result<capcut_exporter::CapCutExportResponse, String> {
+    let lines_dir = state.lines_dir();
+    let mut segs = request.segments.clone();
+    segs = tokio::task::spawn_blocking(move || {
+        timeline_audio::reconcile_segments_with_disk(&lines_dir, &mut segs);
+        timeline_audio::assign_elastic_voice_starts(&mut segs);
+        segs
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    request.segments = segs;
+    if request.master_wav_path.is_none() {
+        let master = state.master_dub_wav();
+        if master.is_file() {
+            request.master_wav_path = Some(master.to_string_lossy().to_string());
+        }
+    }
+
+    let resp = capcut_exporter::export_to_capcut(request)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let msg = format!(
+        "Đã đẩy sang CapCut: \"{}\" ({} câu voice, {} phụ đề) -> {}",
+        resp.draft_name, resp.voice_clips, resp.subtitle_cues, resp.draft_dir
+    );
+    let _ = app.emit("dub://log", msg.clone());
+    let _ = app.emit(
+        "dub://progress",
+        ProgressEvent {
+            stage: "capcut".to_string(),
+            done: 100,
+            total: 100,
+            message: format!("Đã đẩy dự án \"{}\" sang CapCut!", resp.draft_name),
+        },
+    );
+    Ok(resp)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -1209,6 +1493,17 @@ pub fn run() {
             delete_project,
             update_project_segments,
             render_edited_video,
+            load_workspace_config,
+            save_workspace_config,
+            load_layered_project,
+            save_layered_project,
+            get_video_filmstrip,
+            begin_native_export_file,
+            append_native_export_chunk,
+            finalize_native_export_video,
+            export_to_capcut_draft,
+            workspace_optimizer::analyze_wav_peaks,
+            workspace_optimizer::clean_workspace_junk,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
@@ -1373,6 +1668,7 @@ mod tests {
             applied_speedup: Some(1.0),
             hide_sub: false,
             hide_voice: true,
+            ..Default::default()
         }];
         let tl = update_project_segments_inner(&state, segs).await.unwrap();
         assert!(tl.is_none());
@@ -1384,6 +1680,52 @@ mod tests {
         assert_eq!(reopened.segments[0].translated_text, "Giữ phụ đề khi xóa giọng");
         assert!(reopened.segments[0].hide_voice);
         assert!(reopened.segments[0].wav_path.is_none());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_workspace_config_persistence_roundtrip() {
+        let root = temp_test_root("workspace_cfg");
+        let state = AppState::from_root_dir(root.clone());
+
+        assert_eq!(load_workspace_config_inner(&state.root_dir).unwrap(), None);
+
+        let sample = r#"{"version":1,"activePresetId":"default","locked":false}"#;
+        save_workspace_config_inner(&state.root_dir, sample).unwrap();
+
+        let loaded = load_workspace_config_inner(&state.root_dir).unwrap();
+        assert_eq!(loaded.as_deref(), Some(sample));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn test_layered_project_v2_persistence_per_project() {
+        let root = temp_test_root("layered_v2");
+        let state = AppState::from_root_dir(root.clone());
+
+        let dir_a = state.project_dir();
+        let id_a = state.active_id();
+        assert_eq!(load_layered_project_inner(&dir_a).unwrap(), None);
+
+        let v2_a = r#"{"version":2,"id":"a","timeline":{"fps":30,"tracks":[]}}"#;
+        save_layered_project_inner(&dir_a, v2_a).unwrap();
+        assert_eq!(load_layered_project_inner(&dir_a).unwrap().as_deref(), Some(v2_a));
+
+        let created_b = create_project_inner(&state, Some("Proj B".into()), None)
+            .await
+            .unwrap();
+        assert_eq!(load_layered_project_inner(&state.project_dir()).unwrap(), None);
+
+        let v2_b = r#"{"version":2,"id":"b","timeline":{"fps":60,"tracks":[]}}"#;
+        save_layered_project_inner(&state.project_dir(), v2_b).unwrap();
+        assert_eq!(load_layered_project_inner(&state.project_dir()).unwrap().as_deref(), Some(v2_b));
+
+        // Switch back to A -> A stays isolated
+        let _ = open_project_inner(&state, &id_a).await;
+        assert_ne!(created_b.meta.id, id_a);
+        assert_eq!(load_layered_project_inner(&dir_a).unwrap().as_deref(), Some(v2_a));
 
         let _ = std::fs::remove_dir_all(&root);
     }

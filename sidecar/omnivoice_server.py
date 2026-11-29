@@ -10,11 +10,13 @@ guards ASR fallback onto CPU, and post-processes FFmpeg atempo across a thread p
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import gc
+import glob
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -68,10 +70,26 @@ def emit_progress(done: int, total: int, message: str) -> None:
 
 
 def _normalize_vi_tts(text: str) -> str:
+    text = re.sub(r"[*_#~`]+", " ", text)
+    text = re.sub(r"[\[\]{}【】「」『』]", " ", text)
     text = re.sub(r"(?i)(^|(?<=[\s\d]))(BDK|BTK)\b", " viên hạ gục", text)
     text = re.sub(r"\bADS\b", "mở ngắm", text, flags=re.IGNORECASE)
     text = re.sub(r"\bTTK\b", "thời gian hạ gục", text, flags=re.IGNORECASE)
     text = re.sub(r"\bRPM\b", "viên một phút", text, flags=re.IGNORECASE)
+    text = re.sub(r"\bFPS\b", "ép pê ét", text, flags=re.IGNORECASE)
+    text = re.sub(
+        r"(\d+(?:[.,]\d+)?)\s*[xX×]\s*(\d+(?:[.,]\d+)?)\s*(mm|cm|m)\b",
+        lambda m: (
+            f"{m.group(1)} nhân {m.group(2)} "
+            + {"mm": "mi li mét", "cm": "xen ti mét", "m": "mét"}[m.group(3).lower()]
+        ),
+        text,
+        flags=re.IGNORECASE,
+    )
+    text = re.sub(r"(?i)\bx(\d+)\b", r"nhân \1", text)
+    text = re.sub(r"(\d+(?:[.,]\d+)?)\s*m/s\b", r"\1 mét trên giây", text, flags=re.IGNORECASE)
+    text = re.sub(r"(\d+(?:[.,]\d+)?)\s*km/h\b", r"\1 ki lô mét trên giờ", text, flags=re.IGNORECASE)
+    text = re.sub(r"(\d+(?:[.,]\d+)?)\s*mm\b", r"\1 mi li mét", text, flags=re.IGNORECASE)
     text = re.sub(r"(^|[\s(\[\"'])\+(\d+)", r"\1cộng \2", text)
     text = re.sub(r"(^|[\s(\[\"'])\.(\d+)", r"\1chấm \2", text)
     text = re.sub(r"(\d+)\.(\d+)", r"\1 chấm \2", text)
@@ -80,7 +98,12 @@ def _normalize_vi_tts(text: str) -> str:
     text = re.sub(r"(\d+)\s*[kK]\b", r"\1 nghìn", text)
     text = re.sub(r"(\d+)\s*ms\b", r"\1 mi li giây", text, flags=re.IGNORECASE)
     text = re.sub(r"(\d+)\s*m\b", r"\1 mét", text)
-    return re.sub(r"\s+", " ", text).strip()
+    text = re.sub(r"\s*/\s*", ", ", text)
+    text = re.sub(r"[!?.,;:]{2,}", lambda m: m.group(0)[0], text)
+    text = re.sub(r"\s+", " ", text).strip()
+    if text and text[-1] not in ".!?…,:;":
+        text += "."
+    return text
 
 
 def _clean_text(text: str, lang: str | None = "vi") -> str:
@@ -89,13 +112,18 @@ def _clean_text(text: str, lang: str | None = "vi") -> str:
     text = (
         text.replace("“", '"')
         .replace("”", '"')
+        .replace("‘", "'")
         .replace("’", "'")
         .replace("–", "-")
         .replace("—", "-")
     )
     cleaned = re.sub(r"\s+", " ", text).strip()
+    if not cleaned:
+        return ""
     if lang is None or lang.lower() in ("vi", "vie", "vietnamese"):
         cleaned = _normalize_vi_tts(cleaned)
+    elif lang != "raw" and cleaned[-1] not in ".!?…,:;":
+        cleaned += "."
     return cleaned
 
 
@@ -258,45 +286,462 @@ def trim_reference_audio(
     }
 
 
-def _time_stretch_ffmpeg(arr: np.ndarray, sr: int, factor: float, out_dir: str, seg_id: int) -> np.ndarray:
-    if factor <= 1.01:
-        return arr
+_ffmpeg_bin_cache: str | None = None
+_ffmpeg_rubberband_cache: bool | None = None
 
-    tmp_in = os.path.join(out_dir, f"__tmp_in_{seg_id}.wav")
-    tmp_out = os.path.join(out_dir, f"__tmp_out_{seg_id}.wav")
+
+def _resolve_ffmpeg_bin() -> str | None:
+    global _ffmpeg_bin_cache
+    if _ffmpeg_bin_cache and os.path.isfile(_ffmpeg_bin_cache):
+        return _ffmpeg_bin_cache
+
+    found = shutil.which("ffmpeg")
+    if found and os.path.isfile(found):
+        _ffmpeg_bin_cache = found
+        return found
+
+    local_app = os.environ.get("LOCALAPPDATA", "")
+    candidates = []
+    if local_app:
+        candidates.append(os.path.join(local_app, "Microsoft", "WinGet", "Links", "ffmpeg.exe"))
+        candidates.extend(
+            glob.glob(
+                os.path.join(local_app, "Microsoft", "WinGet", "Packages", "Gyan.FFmpeg*", "**", "bin", "ffmpeg.exe"),
+                recursive=True,
+            )
+        )
+    for c in candidates:
+        if os.path.isfile(c):
+            _ffmpeg_bin_cache = c
+            return c
+    return None
+
+
+def _ffmpeg_has_rubberband() -> bool:
+    global _ffmpeg_rubberband_cache
+    if _ffmpeg_rubberband_cache is not None:
+        return _ffmpeg_rubberband_cache
+    ffmpeg_bin = _resolve_ffmpeg_bin()
+    if not ffmpeg_bin:
+        _ffmpeg_rubberband_cache = False
+        return False
     try:
-        sf.write(tmp_in, arr, sr, subtype="PCM_16")
-        filters = []
-        rem = float(factor)
-        while rem > 2.0:
-            filters.append("atempo=2.0")
-            rem /= 2.0
-        filters.append(f"atempo={rem:.4f}")
-
-        subprocess.run(
-            [
-                "ffmpeg",
-                "-y",
-                "-loglevel",
-                "error",
-                "-i",
-                tmp_in,
-                "-filter:a",
-                ",".join(filters),
-                tmp_out,
-            ],
-            check=True,
+        res = subprocess.run(
+            [ffmpeg_bin, "-hide_banner", "-filters"],
+            capture_output=True,
+            text=True,
+            timeout=5,
             creationflags=CREATE_NO_WINDOW,
         )
-        y_stretched, _ = sf.read(tmp_out, dtype="float32")
-        return np.squeeze(y_stretched).astype(np.float32)
-    finally:
-        for tmp_p in (tmp_in, tmp_out):
-            if os.path.exists(tmp_p):
+        _ffmpeg_rubberband_cache = "rubberband" in (res.stdout or "")
+    except Exception:
+        _ffmpeg_rubberband_cache = False
+    return _ffmpeg_rubberband_cache
+
+
+def _time_stretch_ffmpeg(arr: np.ndarray, sr: int, factor: float, out_dir: str, seg_id: int) -> np.ndarray:
+    if abs(factor - 1.0) <= 0.02:
+        return arr
+
+    factor = max(0.70, min(1.50, float(factor)))
+    ffmpeg_bin = _resolve_ffmpeg_bin()
+    if ffmpeg_bin:
+        tmp_in = os.path.join(out_dir, f"__tmp_in_{seg_id}.wav")
+        tmp_out = os.path.join(out_dir, f"__tmp_out_{seg_id}.wav")
+        try:
+            sf.write(tmp_in, arr, sr, subtype="PCM_16")
+            if _ffmpeg_has_rubberband():
                 try:
-                    os.remove(tmp_p)
-                except OSError:
-                    pass
+                    subprocess.run(
+                        [
+                            ffmpeg_bin,
+                            "-y",
+                            "-loglevel",
+                            "error",
+                            "-i",
+                            tmp_in,
+                            "-filter:a",
+                            f"rubberband=tempo={factor:.4f}:formant=preserved:transients=crisp",
+                            tmp_out,
+                        ],
+                        check=True,
+                        creationflags=CREATE_NO_WINDOW,
+                    )
+                    y_rb, _ = sf.read(tmp_out, dtype="float32")
+                    stretched_rb = np.squeeze(y_rb).astype(np.float32)
+                    if stretched_rb.size >= 240:
+                        return stretched_rb
+                except Exception as rb_exc:
+                    emit_log(f"Rubberband fallback to atempo for #{seg_id}: {rb_exc}")
+
+            filters = []
+            rem = factor
+            while rem > 2.0:
+                filters.append("atempo=2.0")
+                rem /= 2.0
+            while rem < 0.5:
+                filters.append("atempo=0.5")
+                rem /= 0.5
+            filters.append(f"atempo={rem:.4f}")
+
+            subprocess.run(
+                [
+                    ffmpeg_bin,
+                    "-y",
+                    "-loglevel",
+                    "error",
+                    "-i",
+                    tmp_in,
+                    "-filter:a",
+                    ",".join(filters),
+                    tmp_out,
+                ],
+                check=True,
+                creationflags=CREATE_NO_WINDOW,
+            )
+            y_stretched, _ = sf.read(tmp_out, dtype="float32")
+            stretched = np.squeeze(y_stretched).astype(np.float32)
+            if stretched.size >= 240:
+                return stretched
+        except Exception as exc:
+            emit_log(f"Warning: FFmpeg time-stretch failed for #{seg_id}, falling back to librosa: {exc}")
+        finally:
+            for tmp_p in (tmp_in, tmp_out):
+                if os.path.exists(tmp_p):
+                    try:
+                        os.remove(tmp_p)
+                    except OSError:
+                        pass
+
+    return librosa.effects.time_stretch(arr.astype(np.float32), rate=factor).astype(np.float32)
+
+
+def _compact_internal_pauses(
+    arr: np.ndarray,
+    sr: int,
+    max_pause_sec: float = 0.13,
+    silence_db: float = 34.0,
+) -> np.ndarray:
+    if arr.size < int(sr * 0.45):
+        return arr
+    try:
+        intervals = librosa.effects.split(arr, top_db=silence_db, frame_length=512, hop_length=128)
+    except Exception:
+        return arr
+    if len(intervals) <= 1:
+        return arr
+
+    max_gap_samples = max(240, int(max_pause_sec * sr))
+    keep_pause_thresh = int(0.18 * sr)
+    fade_samples = min(int(0.006 * sr), 144)
+
+    pieces = []
+    for idx, (s, e) in enumerate(intervals):
+        s_i = int(s)
+        e_i = int(e)
+        if idx > 0:
+            prev_e = int(intervals[idx - 1][1])
+            gap = s_i - prev_e
+            if gap > keep_pause_thresh:
+                pad_len = max_gap_samples
+                lead = min(fade_samples, gap // 2)
+                tail = min(fade_samples, gap // 2)
+                pieces.append(arr[prev_e : prev_e + lead])
+                rem = max(0, pad_len - lead - tail)
+                if rem > 0:
+                    pieces.append(np.zeros(rem, dtype=np.float32))
+                if tail > 0:
+                    pieces.append(arr[s_i - tail : s_i])
+            elif gap > 0:
+                pieces.append(arr[prev_e:s_i])
+        pieces.append(arr[s_i:e_i])
+
+    out = np.concatenate(pieces).astype(np.float32)
+    return out if out.size >= 240 else arr
+
+
+def _normalize_loudness(
+    arr: np.ndarray,
+    sr: int,
+    target_rms: float = 0.145,
+    peak_ceiling: float = 0.92,
+) -> np.ndarray:
+    out = np.nan_to_num(np.atleast_1d(np.squeeze(arr)).astype(np.float32), nan=0.0, posinf=0.0, neginf=0.0)
+    if out.size == 0:
+        return np.zeros(240, dtype=np.float32)
+
+    out = out - float(np.mean(out))
+    active = out[np.abs(out) > 0.008]
+    rms = float(np.sqrt(np.mean(np.square(active)))) if active.size >= 120 else float(np.sqrt(np.mean(np.square(out))))
+    if rms > 1e-4:
+        gain = min(target_rms / rms, 8.0)
+        out = out * gain
+
+    peak = float(np.max(np.abs(out)))
+    if peak > peak_ceiling:
+        out = np.tanh(out / (peak * 0.92)) * peak_ceiling
+
+    fade = min(int(0.008 * sr), out.size // 2)
+    if fade > 0:
+        ramp = 0.5 * (1.0 - np.cos(np.pi * np.linspace(0.0, 1.0, fade, dtype=np.float32)))
+        out[:fade] *= ramp
+        out[-fade:] *= ramp[::-1]
+
+    return np.clip(out, -0.96, 0.96).astype(np.float32)
+
+
+def _validate_speech_audio(arr: np.ndarray, sr: int, norm_text: str) -> tuple[bool, str]:
+    if arr is None or np.asarray(arr).size < 240:
+        return False, "empty output"
+    vec = np.atleast_1d(np.squeeze(np.asarray(arr, dtype=np.float32)))
+    if not np.all(np.isfinite(vec)):
+        return False, "non-finite NaN/Inf samples"
+    peak = float(np.max(np.abs(vec)))
+    if peak < 0.015:
+        return False, f"near-silent peak={peak:.4f}"
+
+    trimmed, _ = librosa.effects.trim(vec, top_db=32)
+    if trimmed.size < 240:
+        return False, "trimmed to silence"
+    dur = trimmed.size / float(sr)
+    active_rms = float(np.sqrt(np.mean(np.square(trimmed))))
+    if active_rms < 0.005:
+        return False, f"low active rms={active_rms:.4f}"
+
+    wc = max(1, len((norm_text or "").split()))
+    min_dur = max(0.16, min(0.50, wc * 0.07))
+    max_dur = max(5.0, wc * 0.95 + 2.2)
+    if dur < min_dur:
+        return False, f"clipped/too short ({dur:.2f}s < {min_dur:.2f}s for {wc} words)"
+    if dur > max_dur:
+        return False, f"hallucinated/too long ({dur:.2f}s > {max_dur:.2f}s for {wc} words)"
+    return True, "ok"
+
+
+def _prepare_clean_speech_array(raw_arr: np.ndarray, sr: int) -> tuple[np.ndarray, float]:
+    arr = np.nan_to_num(
+        np.atleast_1d(np.squeeze(raw_arr)).astype(np.float32),
+        nan=0.0,
+        posinf=0.0,
+        neginf=0.0,
+    )
+    if arr.size >= 480:
+        trimmed, _ = librosa.effects.trim(arr, top_db=32)
+        if trimmed.size >= 240:
+            arr = trimmed
+    arr = _compact_internal_pauses(arr, sr, max_pause_sec=0.12, silence_db=34.0)
+    if arr.size < 240:
+        arr = np.pad(arr, (0, 240 - arr.size), mode="constant")
+    return arr, len(arr) / float(sr)
+
+
+def _schedule_and_postprocess_batch(
+    raw_results: list[tuple[dict, np.ndarray]],
+    sr: int,
+    out_dir: str,
+    max_speedup: float,
+    base_speed: float,
+) -> dict[int, dict]:
+    """
+    Chronological Elastic Continuous Scheduler:
+    - If previous voice ended early and left spare time (<= 2.2s gap), pulls the next segment earlier
+      so dialogue flows naturally instead of unnecessarily speeding up lines & distorting voice timbre.
+    - Uses formant-preserving rubberband only when extra spill still exceeds elastic window + soft spill,
+      with gentle anti-distortion caps (<= 1.18x typical, <= 1.24x extreme).
+    """
+    if not raw_results:
+        return {}
+
+    MIN_BREATH_GAP = 0.055
+    SCENE_BREAK_GAP = 2.20
+    MAX_EARLY_PULL = 2.20
+    SOFT_SPILL_ALLOWANCE = 0.30
+
+    chrono = sorted(raw_results, key=lambda pair: (float(pair[0]["start"]), int(pair[0]["id"])))
+    prepared = []
+    for it, raw_arr in chrono:
+        clean_arr, raw_dur = _prepare_clean_speech_array(raw_arr, sr)
+        prepared.append((it, clean_arr, raw_dur))
+
+    n = len(prepared)
+    latest_avail_end = [0.0] * n
+    for i in range(n - 1, -1, -1):
+        it_i, _, raw_dur_i = prepared[i]
+        s_i = float(it_i["start"])
+        e_i = float(it_i["end"])
+        if i == n - 1:
+            next_s_ext = it_i.get("next_start")
+            if next_s_ext is not None and float(next_s_ext) > e_i + 0.05:
+                gap_after = float(next_s_ext) - e_i
+                slack = min(1.50, gap_after * 0.72) if gap_after > SCENE_BREAK_GAP else max(0.0, gap_after - MIN_BREATH_GAP)
+                latest_avail_end[i] = e_i + slack
+            else:
+                latest_avail_end[i] = max(e_i, s_i + raw_dur_i) + 1.40
+        else:
+            it_next, _, raw_dur_next = prepared[i + 1]
+            s_next = float(it_next["start"])
+            if s_next - e_i > SCENE_BREAK_GAP:
+                latest_avail_end[i] = max(e_i, s_next - MIN_BREATH_GAP)
+            else:
+                next_finish_max = latest_avail_end[i + 1]
+                # Allow next cue up to +0.50s spillover or pulling into gap if it's shorter
+                next_latest_start = max(
+                    s_next - MIN_BREATH_GAP,
+                    min(s_next + 0.50, next_finish_max - min(raw_dur_next, (next_finish_max - s_next) + 0.30)),
+                )
+                latest_avail_end[i] = max(e_i, min(next_latest_start, s_next + 0.45) - MIN_BREATH_GAP)
+
+    scheduled_plans = []
+    prev_voice_end = 0.0
+    prev_sub_start = 0.0
+    prev_sub_end = 0.0
+
+    for i, (it, clean_arr, raw_dur) in enumerate(prepared):
+        seg_id = int(it["id"])
+        s_i = max(0.0, float(it["start"]))
+        e_i = max(s_i + 0.15, float(it["end"]))
+        target_dur = e_i - s_i
+
+        # For single-segment calls or batch gaps, check external prev context if i == 0
+        has_prev = i > 0 or (it.get("prev_voice_end") is not None and float(it["prev_voice_end"]) > 0.0)
+        if i == 0 and it.get("prev_voice_end") is not None:
+            p_v_end = float(it["prev_voice_end"])
+            p_s_start = float(it.get("prev_sub_start") or 0.0)
+            p_s_end = float(it.get("prev_sub_end") or p_v_end)
+        else:
+            p_v_end = prev_voice_end
+            p_s_start = prev_sub_start
+            p_s_end = prev_sub_end
+
+        avail_end = max(e_i, latest_avail_end[i])
+        gap_from_prev_sub = s_i - p_s_end
+
+        if has_prev and gap_from_prev_sub <= SCENE_BREAK_GAP and p_v_end + MIN_BREATH_GAP < s_i:
+            earliest_start = max(
+                p_v_end + MIN_BREATH_GAP,
+                p_s_start + 0.20,
+                s_i - MAX_EARLY_PULL,
+                0.0,
+            )
+        elif has_prev and p_v_end > 0.0:
+            earliest_start = max(s_i, p_v_end + MIN_BREATH_GAP)
+        else:
+            earliest_start = s_i
+
+        if has_prev and s_i < p_v_end + MIN_BREATH_GAP:
+            # Must push slightly forward if previous clipped right up to s_i
+            voice_start = max(s_i, p_v_end + MIN_BREATH_GAP)
+        elif s_i + raw_dur <= avail_end + 0.12:
+            # Already fits nicely at original timestamp
+            voice_start = s_i
+        else:
+            # Pull voice earlier into previous leftover time first!
+            needed_pull = max(0.0, (s_i + raw_dur) - avail_end)
+            voice_start = max(earliest_start, s_i - needed_pull)
+            if has_prev and needed_pull > 0.02 and (voice_start - (p_v_end + MIN_BREATH_GAP)) < 0.22:
+                voice_start = min(s_i, max(earliest_start, p_v_end + 0.065))
+
+        pulled_by = max(0.0, s_i - voice_start)
+        elastic_window = max(0.20, avail_end - voice_start)
+        soft_window = elastic_window + (SOFT_SPILL_ALLOWANCE if i < n - 1 else 0.55)
+
+        applied_factor = 1.0
+        if raw_dur > soft_window and elastic_window > 0.20 and max_speedup > 1.015:
+            needed = raw_dur / soft_window
+            hard_cap = min(float(max_speedup), 1.24) if raw_dur > elastic_window * 1.45 else min(float(max_speedup), 1.18)
+            candidate = min(needed, hard_cap)
+            if candidate > 1.03:
+                applied_factor = candidate
+        elif float(base_speed) < 0.96:
+            wc = max(1, len((it.get("clean_text") or "").split()))
+            words_per_sec = wc / max(0.25, raw_dur)
+            if wc >= 4 and words_per_sec < 2.1:
+                nudge = min(1.08, 2.2 / max(0.5, words_per_sec))
+                if nudge > 1.03:
+                    applied_factor = nudge
+
+        est_final_dur = raw_dur / applied_factor
+        prev_voice_end = voice_start + est_final_dur
+        prev_sub_start = s_i
+        prev_sub_end = e_i
+
+        scheduled_plans.append((it, clean_arr, raw_dur, voice_start, pulled_by, applied_factor, elastic_window))
+
+    def _finish_one(plan_tuple):
+        it, clean_arr, raw_dur, voice_start, pulled_by, factor, elastic_win = plan_tuple
+        seg_id = int(it["id"])
+        s_i = float(it["start"])
+        e_i = float(it["end"])
+        target_dur = max(0.15, e_i - s_i)
+
+        arr = clean_arr
+        actual_factor = 1.0
+        if factor > 1.03:
+            arr = _time_stretch_ffmpeg(arr, sr, factor, out_dir, seg_id)
+            actual_factor = factor
+
+        arr = _normalize_loudness(arr, sr)
+        final_dur = len(arr) / float(sr)
+        wav_path = os.path.join(out_dir, f"line_{seg_id:04d}.wav")
+        sf.write(wav_path, arr, sr, subtype="PCM_16")
+
+        pull_note = f"KÉO SỚM -{pulled_by:.2f}s • " if pulled_by > 0.04 else ""
+        spd_note = (
+            f"TUA NHẸ {actual_factor:.2f}x ({raw_dur:.2f}s -> {final_dur:.2f}s / khung {elastic_win:.2f}s)"
+            if actual_factor > 1.02
+            else f"TỰ NHIÊN ({final_dur:.2f}s / sub {target_dur:.2f}s)"
+        )
+        log_line = f"#{seg_id} [{s_i:.2f}s->{e_i:.2f}s @v={voice_start:.2f}s] | {pull_note}{spd_note} | {it['clean_text']}"
+        return {
+            "id": seg_id,
+            "wav_path": wav_path,
+            "raw_dur": round(raw_dur, 3),
+            "final_dur": round(final_dur, 3),
+            "target_dur": round(target_dur, 3),
+            "applied_speedup": round(actual_factor, 3),
+            "voice_start": round(voice_start, 3),
+            "log": log_line,
+        }
+
+    results_by_id = {}
+    workers = min(8, os.cpu_count() or 4)
+    post_done = 0
+    post_step = max(1, n // 6)
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = {pool.submit(_finish_one, plan): plan for plan in scheduled_plans}
+        for fut in as_completed(futures):
+            plan = futures[fut]
+            it = plan[0]
+            seg_id = int(it["id"])
+            try:
+                res = fut.result()
+                results_by_id[res["id"]] = res
+            except Exception as exc:
+                emit_log(f"Warning: postprocess fallback on line #{seg_id}: {exc}")
+                safe_arr = _normalize_loudness(plan[1], sr)
+                wav_path = os.path.join(out_dir, f"line_{seg_id:04d}.wav")
+                sf.write(wav_path, safe_arr, sr, subtype="PCM_16")
+                dur = round(len(safe_arr) / float(sr), 3)
+                results_by_id[seg_id] = {
+                    "id": seg_id,
+                    "wav_path": wav_path,
+                    "raw_dur": dur,
+                    "final_dur": dur,
+                    "target_dur": round(max(0.15, float(it["end"]) - float(it["start"])), 3),
+                    "applied_speedup": 1.0,
+                    "voice_start": round(float(plan[3]), 3),
+                    "log": f"#{seg_id} | FALLBACK ({dur:.2f}s) | {it['clean_text']}",
+                }
+            post_done += 1
+            if post_done == n or post_done % post_step == 0:
+                pct_post = 88 + round((post_done / n) * 9)
+                emit_progress(
+                    pct_post,
+                    100,
+                    f"Đang chuẩn hóa & kéo nối giọng {post_done}/{n} câu...",
+                )
+
+    return results_by_id
 
 
 def _postprocess_segment(
@@ -308,46 +753,24 @@ def _postprocess_segment(
     sr: int,
     out_dir: str,
     max_speedup: float,
+    next_start_sec: float | None = None,
+    base_speed: float = 1.0,
+    prev_voice_end_sec: float | None = None,
+    prev_sub_start_sec: float | None = None,
+    prev_sub_end_sec: float | None = None,
 ) -> dict:
-    arr = np.atleast_1d(np.squeeze(raw_arr)).astype(np.float32)
-    if arr.size >= 480:
-        trimmed, _ = librosa.effects.trim(arr, top_db=35)
-        if trimmed.size >= 240:
-            arr = trimmed
-    if arr.size < 240:
-        arr = np.pad(arr, (0, 240 - arr.size), mode="constant")
-    raw_dur = len(arr) / float(sr)
-    target_dur = max(0.05, float(end_sec) - float(start_sec))
-
-    applied_speedup = 1.0
-    if raw_dur > target_dur and target_dur > 0.2 and max_speedup > 1.01:
-        candidate = min(raw_dur / target_dur, float(max_speedup))
-        if candidate > 1.01:
-            try:
-                arr = _time_stretch_ffmpeg(arr, sr, candidate, out_dir, seg_id)
-                applied_speedup = candidate
-            except Exception as exc:
-                emit_log(f"Warning: atempo failed for line #{seg_id}, keeping raw audio: {exc}")
-
-    final_dur = len(arr) / float(sr)
-    wav_path = os.path.join(out_dir, f"line_{seg_id:04d}.wav")
-    sf.write(wav_path, arr, sr, subtype="PCM_16")
-
-    tag = (
-        f"TUA {applied_speedup:.2f}x ({raw_dur:.2f}s -> {final_dur:.2f}s / {target_dur:.2f}s)"
-        if applied_speedup > 1.01
-        else f"GIỮ NGUYÊN ({final_dur:.2f}s / {target_dur:.2f}s)"
-    )
-    log_line = f"#{seg_id} [{start_sec:.2f}s->{end_sec:.2f}s] | {tag} | {text}"
-    return {
+    item = {
         "id": seg_id,
-        "wav_path": wav_path,
-        "raw_dur": round(raw_dur, 3),
-        "final_dur": round(final_dur, 3),
-        "target_dur": round(target_dur, 3),
-        "applied_speedup": round(applied_speedup, 3),
-        "log": log_line,
+        "start": start_sec,
+        "end": end_sec,
+        "next_start": next_start_sec,
+        "prev_voice_end": prev_voice_end_sec,
+        "prev_sub_start": prev_sub_start_sec,
+        "prev_sub_end": prev_sub_end_sec,
+        "clean_text": text,
     }
+    res_map = _schedule_and_postprocess_batch([(item, raw_arr)], sr, out_dir, max_speedup, base_speed)
+    return res_map[seg_id]
 
 
 def _generate_chunk_safe(model, batch_items, vc_prompt, lang, base_speed: float, num_step: int):
@@ -415,6 +838,26 @@ def _generate_chunk_safe(model, batch_items, vc_prompt, lang, base_speed: float,
         return out_arrs
 
 
+def _pack_length_similar_batches(sorted_items: list[dict], max_batch_size: int) -> list[list[dict]]:
+    batches = []
+    cur = []
+    max_len = 0
+    for it in sorted_items:
+        cur_len = len(it["clean_text"])
+        if not cur:
+            cur = [it]
+            max_len = cur_len
+        elif len(cur) < max_batch_size and max_len <= cur_len * 1.38 + 12:
+            cur.append(it)
+        else:
+            batches.append(cur)
+            cur = [it]
+            max_len = cur_len
+    if cur:
+        batches.append(cur)
+    return batches
+
+
 def handle_render_batch(payload: dict) -> dict:
     t_start = time.time()
     ref_audio_path = payload["ref_audio_path"]
@@ -425,9 +868,9 @@ def handle_render_batch(payload: dict) -> dict:
     os.makedirs(out_dir, exist_ok=True)
 
     base_speed = float(payload.get("base_speed", 1.0))
-    max_speedup = float(payload.get("max_speedup", 1.35))
-    num_step = int(payload.get("num_step", 10))
-    batch_size = max(1, min(16, int(payload.get("batch_size", 8))))
+    max_speedup = float(payload.get("max_speedup", 1.18))
+    num_step = max(16, int(payload.get("num_step", 16)))
+    batch_size = max(1, min(4, int(payload.get("batch_size", 4))))
     model_id = payload.get("model_id", "k2-fsa/OmniVoice")
 
     raw_segments = payload.get("segments", [])
@@ -436,11 +879,21 @@ def handle_render_batch(payload: dict) -> dict:
         cleaned = _clean_text(seg.get("text", ""), lang=lang)
         if not cleaned:
             continue
+        start_val = float(seg["start"])
+        end_val = float(seg["end"])
+        next_start_val = seg.get("next_start")
+        prev_voice_end_val = seg.get("prev_voice_end")
+        prev_sub_start_val = seg.get("prev_sub_start")
+        prev_sub_end_val = seg.get("prev_sub_end")
         valid_items.append(
             {
                 "id": int(seg["id"]),
-                "start": float(seg["start"]),
-                "end": float(seg["end"]),
+                "start": start_val,
+                "end": end_val,
+                "next_start": float(next_start_val) if next_start_val is not None else None,
+                "prev_voice_end": float(prev_voice_end_val) if prev_voice_end_val is not None else None,
+                "prev_sub_start": float(prev_sub_start_val) if prev_sub_start_val is not None else None,
+                "prev_sub_end": float(prev_sub_end_val) if prev_sub_end_val is not None else None,
                 "clean_text": cleaned,
             }
         )
@@ -448,29 +901,78 @@ def handle_render_batch(payload: dict) -> dict:
     if not valid_items:
         return {"ok": True, "results": [], "elapsed_sec": 0.0}
 
-    # Sorted-Batch: group similar text lengths together descending to minimize padding waste.
     sorted_items = sorted(valid_items, key=lambda x: len(x["clean_text"]), reverse=True)
+    batches = _pack_length_similar_batches(sorted_items, batch_size)
     total = len(sorted_items)
 
     with _model_lock:
-        emit_progress(0, total, "Đang nạp OmniVoice FP16 & mã hóa giọng mẫu...")
+        emit_progress(10, 100, "Đang nạp OmniVoice FP16 & mã hóa giọng mẫu...")
         model = ensure_model_loaded_locked(model_id)
         vc_prompt = get_voice_clone_prompt_locked(model, ref_audio_path, ref_text)
         sr = int(getattr(model, "sampling_rate", TARGET_SR) or TARGET_SR)
 
         raw_results = []
         done_infer = 0
-        for b_start in range(0, total, batch_size):
-            batch_items = sorted_items[b_start : b_start + batch_size]
-            batch_arrs = _generate_chunk_safe(
-                model, batch_items, vc_prompt, lang, base_speed, num_step
+        total_batches = max(1, len(batches))
+        for batch_idx, batch_items in enumerate(batches, start=1):
+            pct_start = 14 + round((done_infer / total) * 72)
+            emit_progress(
+                pct_start,
+                100,
+                f"OmniVoice FP16: đang đọc batch {batch_idx}/{total_batches} ({done_infer + 1}..{min(total, done_infer + len(batch_items))}/{total} câu)...",
             )
+            try:
+                batch_arrs = _generate_chunk_safe(
+                    model, batch_items, vc_prompt, lang, base_speed, num_step
+                )
+            except Exception as exc:
+                emit_log(f"Batch generate error ({exc}); retrying items solo...")
+                batch_arrs = []
+                for it in batch_items:
+                    try:
+                        batch_arrs.extend(
+                            _generate_chunk_safe(model, [it], vc_prompt, lang, base_speed, num_step + 4)
+                        )
+                    except Exception:
+                        batch_arrs.append(np.zeros(int(sr * 0.25), dtype=np.float32))
+
             for it, arr in zip(batch_items, batch_arrs):
+                ok, reason = _validate_speech_audio(arr, sr, it["clean_text"])
+                if not ok:
+                    emit_log(
+                        f"Quality gate retry for #{it['id']} ({reason}): re-rendering solo..."
+                    )
+                    best_arr = arr
+                    for attempt, (step_try, spd_try) in enumerate(
+                        [(max(20, num_step + 4), base_speed), (24, 1.0)], start=1
+                    ):
+                        try:
+                            retry_arrs = _generate_chunk_safe(
+                                model, [it], vc_prompt, lang, spd_try, step_try
+                            )
+                            cand = retry_arrs[0]
+                            cand_ok, cand_reason = _validate_speech_audio(
+                                cand, sr, it["clean_text"]
+                            )
+                            if cand_ok:
+                                best_arr = cand
+                                emit_log(f"Quality gate recovered #{it['id']} on attempt {attempt}.")
+                                break
+                            if np.max(np.abs(np.nan_to_num(cand))) > np.max(np.abs(np.nan_to_num(best_arr))):
+                                best_arr = cand
+                            emit_log(
+                                f"Retry attempt {attempt} on #{it['id']} still flagged ({cand_reason})."
+                            )
+                        except Exception as rex:
+                            emit_log(f"Retry attempt {attempt} error on #{it['id']}: {rex}")
+                    arr = best_arr
+
                 raw_results.append((it, arr))
             done_infer += len(batch_items)
+            pct_done = 14 + round((done_infer / total) * 72)
             emit_progress(
-                done_infer,
-                total,
+                pct_done,
+                100,
                 f"OmniVoice FP16 (batch={len(batch_items)}, steps={num_step}): {done_infer}/{total} câu",
             )
 
@@ -478,35 +980,14 @@ def handle_render_batch(payload: dict) -> dict:
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
 
-    emit_progress(total, total, "Đang chạy hậu xử lý FFmpeg atempo đa luồng...")
-    workers = min(8, os.cpu_count() or 4)
-    results_by_id = {}
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = {
-            pool.submit(
-                _postprocess_segment,
-                it["id"],
-                it["start"],
-                it["end"],
-                it["clean_text"],
-                arr,
-                sr,
-                out_dir,
-                max_speedup,
-            ): it["id"]
-            for it, arr in raw_results
-        }
-        for fut in as_completed(futures):
-            seg_id = futures[fut]
-            try:
-                res = fut.result()
-                results_by_id[res["id"]] = res
-            except Exception as exc:
-                emit_log(f"Warning: postprocess error on line #{seg_id}: {exc}")
+    emit_progress(88, 100, "Đang lập lịch kéo nối giọng liên tục & chuẩn hóa Rubberband...")
+    results_by_id = _schedule_and_postprocess_batch(
+        raw_results, sr, out_dir, max_speedup, base_speed
+    )
 
     ordered_results = [results_by_id[seg["id"]] for seg in valid_items if seg["id"] in results_by_id]
     elapsed = round(time.time() - t_start, 2)
-    emit_log(f"Batch render complete: {len(ordered_results)} lines in {elapsed:.2f}s")
+    emit_log(f"Batch render complete: {len(ordered_results)}/{total} lines in {elapsed:.2f}s")
     return {"ok": True, "results": ordered_results, "elapsed_sec": elapsed}
 
 
@@ -518,8 +999,8 @@ def handle_render_single(payload: dict) -> dict:
         "language": payload.get("language", "vi"),
         "out_dir": payload["out_dir"],
         "base_speed": payload.get("base_speed", 1.0),
-        "max_speedup": payload.get("max_speedup", 1.35),
-        "num_step": payload.get("num_step", 10),
+        "max_speedup": payload.get("max_speedup", 1.18),
+        "num_step": max(18, int(payload.get("num_step", 18))),
         "batch_size": 1,
         "model_id": payload.get("model_id", "k2-fsa/OmniVoice"),
         "segments": [seg],

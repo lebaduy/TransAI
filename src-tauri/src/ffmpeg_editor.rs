@@ -128,9 +128,21 @@ fn append_video_encoder_args(args: &mut Vec<String>, encoder: &str) {
             "-preset".to_string(),
             "p4".to_string(),
             "-cq".to_string(),
-            "21".to_string(),
+            "20".to_string(),
+            "-profile:v".to_string(),
+            "high".to_string(),
             "-pix_fmt".to_string(),
             "yuv420p".to_string(),
+            "-color_primaries".to_string(),
+            "bt709".to_string(),
+            "-color_trc".to_string(),
+            "bt709".to_string(),
+            "-colorspace".to_string(),
+            "bt709".to_string(),
+            "-color_range".to_string(),
+            "tv".to_string(),
+            "-video_track_timescale".to_string(),
+            "90000".to_string(),
         ]);
     } else {
         args.extend([
@@ -140,8 +152,20 @@ fn append_video_encoder_args(args: &mut Vec<String>, encoder: &str) {
             "veryfast".to_string(),
             "-crf".to_string(),
             "20".to_string(),
+            "-profile:v".to_string(),
+            "high".to_string(),
             "-pix_fmt".to_string(),
             "yuv420p".to_string(),
+            "-color_primaries".to_string(),
+            "bt709".to_string(),
+            "-color_trc".to_string(),
+            "bt709".to_string(),
+            "-colorspace".to_string(),
+            "bt709".to_string(),
+            "-color_range".to_string(),
+            "tv".to_string(),
+            "-video_track_timescale".to_string(),
+            "90000".to_string(),
         ]);
     }
 }
@@ -220,6 +244,8 @@ pub fn build_concat_clips_args(
         "aac".to_string(),
         "-b:a".to_string(),
         "192k".to_string(),
+        "-ar".to_string(),
+        "48000".to_string(),
         "-movflags".to_string(),
         "+faststart".to_string(),
         "-progress".to_string(),
@@ -652,6 +678,11 @@ pub fn build_export_filter_and_args(
         filter_parts.push(format!("{}alimiter=limit=0.97[a_out]", audio_pads[0]));
     }
 
+    if video_filtered && (probe.width % 2 != 0 || probe.height % 2 != 0) {
+        filter_parts.push(format!("{current_v}scale=trunc(iw/2)*2:trunc(ih/2)*2[v_even]"));
+        current_v = "[v_even]".to_string();
+    }
+
     if !filter_parts.is_empty() {
         args.push("-filter_complex".to_string());
         args.push(filter_parts.join(";"));
@@ -685,6 +716,8 @@ pub fn build_export_filter_and_args(
         "aac".to_string(),
         "-b:a".to_string(),
         "192k".to_string(),
+        "-ar".to_string(),
+        "48000".to_string(),
         "-movflags".to_string(),
         "+faststart".to_string(),
         "-progress".to_string(),
@@ -820,6 +853,182 @@ where
     }
 
     Ok(cfg.output_video_path.clone())
+}
+
+fn collect_sorted_thumbs(dir: &Path) -> Vec<String> {
+    let mut paths = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_file() {
+                if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                    if name.starts_with("thumb_") && name.ends_with(".jpg") {
+                        paths.push(p.to_string_lossy().to_string());
+                    }
+                }
+            }
+        }
+    }
+    paths.sort();
+    paths
+}
+
+pub async fn extract_video_filmstrip(
+    video_path: &Path,
+    cache_root: &Path,
+    count: u32,
+) -> Result<Vec<String>> {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+
+    let meta_len = std::fs::metadata(video_path).map(|m| m.len()).unwrap_or(0);
+    let mut hasher = DefaultHasher::new();
+    video_path.to_string_lossy().hash(&mut hasher);
+    meta_len.hash(&mut hasher);
+    let cache_dir = cache_root
+        .join("filmstrips")
+        .join(format!("{:016x}", hasher.finish()));
+
+    let cached = collect_sorted_thumbs(&cache_dir);
+    if !cached.is_empty() {
+        return Ok(cached);
+    }
+
+    if !video_path.is_file() {
+        return Ok(Vec::new());
+    }
+    let _ = tokio::fs::create_dir_all(&cache_dir).await;
+
+    let probe = match probe_media(video_path).await {
+        Ok(p) => p,
+        Err(_) => return Ok(Vec::new()),
+    };
+    let n = count.clamp(6, 24);
+    let fps_val = (n as f64 / probe.duration_sec.max(1.0)).max(0.05);
+    let vf = format!("fps={fps_val:.4},scale=128:-1");
+
+    let ffmpeg_bin = crate::models::resolve_tool_bin("ffmpeg");
+    let mut cmd = Command::new(&ffmpeg_bin);
+    configure_tokio_cmd_no_window(&mut cmd);
+    cmd.current_dir(&cache_dir)
+        .arg("-y")
+        .arg("-v")
+        .arg("error")
+        .arg("-i")
+        .arg(video_path)
+        .arg("-vf")
+        .arg(&vf)
+        .arg("-frames:v")
+        .arg(n.to_string())
+        .arg("-q:v")
+        .arg("6")
+        .arg("thumb_%03d.jpg");
+
+    if let Ok(out) = cmd.output().await {
+        if out.status.success() {
+            return Ok(collect_sorted_thumbs(&cache_dir));
+        }
+    }
+    Ok(Vec::new())
+}
+
+pub fn decode_base64_chunk(input: &str) -> Result<Vec<u8>> {
+    let mut out = Vec::with_capacity((input.len() / 4) * 3);
+    let mut buf: u32 = 0;
+    let mut bits: u8 = 0;
+
+    for &byte in input.as_bytes() {
+        if byte.is_ascii_whitespace() {
+            continue;
+        }
+        if byte == b'=' {
+            break;
+        }
+        let val = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => return Err(anyhow!("Ký tự base64 không hợp lệ: {}", byte as char)),
+        };
+        buf = (buf << 6) | (val as u32);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xFF) as u8);
+        }
+    }
+
+    Ok(out)
+}
+
+pub fn build_windows_mp4_normalize_args(
+    input_path: &str,
+    output_path: &str,
+    encoder: &str,
+) -> Vec<String> {
+    let mut args = vec![
+        "-y".to_string(),
+        "-v".to_string(),
+        "error".to_string(),
+        "-i".to_string(),
+        input_path.to_string(),
+        "-vf".to_string(),
+        "scale=trunc(iw/2)*2:trunc(ih/2)*2:in_range=full:out_range=limited:in_color_matrix=bt709:out_color_matrix=bt709,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv".to_string(),
+        "-map".to_string(),
+        "0:v:0".to_string(),
+        "-map".to_string(),
+        "0:a:0?".to_string(),
+    ];
+    append_video_encoder_args(&mut args, encoder);
+    args.extend([
+        "-c:a".to_string(),
+        "aac".to_string(),
+        "-b:a".to_string(),
+        "192k".to_string(),
+        "-ar".to_string(),
+        "48000".to_string(),
+        "-movflags".to_string(),
+        "+faststart".to_string(),
+        output_path.to_string(),
+    ]);
+    args
+}
+
+pub async fn normalize_mp4_for_windows(input_path: &Path, output_path: &Path) -> Result<()> {
+    if let Some(parent) = output_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+    }
+    let in_str = input_path.to_string_lossy().to_string();
+    let out_str = output_path.to_string_lossy().to_string();
+    let ffmpeg_bin = crate::models::resolve_tool_bin("ffmpeg");
+
+    for encoder in ["h264_nvenc", "libx264"] {
+        let args = build_windows_mp4_normalize_args(&in_str, &out_str, encoder);
+        let mut cmd = Command::new(&ffmpeg_bin);
+        configure_tokio_cmd_no_window(&mut cmd);
+        cmd.args(&args);
+        let out = cmd
+            .output()
+            .await
+            .with_context(|| format!("Không chạy được FFmpeg ({encoder}) để chuẩn hóa MP4"))?;
+        if out.status.success() {
+            let meta = tokio::fs::metadata(output_path).await?;
+            if meta.len() > 0 {
+                return Ok(());
+            }
+        } else if encoder == "libx264" {
+            return Err(anyhow!(
+                "FFmpeg chuẩn hóa MP4 thất bại: {}",
+                String::from_utf8_lossy(&out.stderr)
+            ));
+        }
+    }
+
+    Err(anyhow!("Không thể tạo file MP4 đầu ra hợp lệ"))
 }
 
 #[cfg(test)]
@@ -1176,5 +1385,22 @@ mod tests {
         assert!(joined.contains("enable='between(t,1.000,5.000)'[v_bshape_0]"));
         assert!(joined.contains("alphamerge[vb_1];[vm_1][vb_1]overlay="));
         assert!(joined.contains("-map [v_bshape_1]"));
+    }
+
+    #[test]
+    fn test_decode_base64_and_windows_mp4_args() {
+        assert_eq!(decode_base64_chunk("SGVsbG8=").unwrap(), b"Hello");
+        assert_eq!(decode_base64_chunk(" YWJj\nMTIz ").unwrap(), b"abc123");
+        assert!(decode_base64_chunk("bad*chars").is_err());
+
+        let args = build_windows_mp4_normalize_args("D:/raw.mp4", "D:/final.mp4", "libx264");
+        let joined = args.join(" ");
+        assert!(joined.contains("-pix_fmt yuv420p"));
+        assert!(joined.contains("-color_primaries bt709"));
+        assert!(joined.contains("-color_trc bt709"));
+        assert!(joined.contains("-color_range tv"));
+        assert!(joined.contains("-video_track_timescale 90000"));
+        assert!(joined.contains("-movflags +faststart"));
+        assert!(joined.contains("-ar 48000"));
     }
 }
