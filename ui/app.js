@@ -3081,6 +3081,7 @@ function buildOmniConfig() {
     base_speed: numVal("omni-speed", 1.0),
     max_speedup: numVal("omni-max-speed", 1.30),
     sync_mode: document.getElementById("omni-sync-mode")?.value || "voice_speedup",
+    tts_engine: document.getElementById("omni-tts-engine")?.value || "omnivoice",
     num_step: parseInt(document.getElementById("omni-num-step").value, 10) || 18,
     batch_size: parseInt(document.getElementById("omni-batch-size").value, 10) || 4,
   };

@@ -876,6 +876,51 @@ def _pack_length_similar_batches(sorted_items: list[dict], max_batch_size: int) 
     return batches
 
 
+_f5_model = None
+
+
+def _ensure_f5_tts_locked():
+    global _f5_model
+    if _f5_model is not None:
+        return _f5_model
+    from f5_tts.api import F5TTS
+    from huggingface_hub import hf_hub_download
+
+    emit_log("Downloading/loading F5-TTS Vietnamese (hynt/F5-TTS-Vietnamese-ViVoice)...")
+    ckpt_path = hf_hub_download(repo_id="hynt/F5-TTS-Vietnamese-ViVoice", filename="model_last.pt")
+    vocab_path = hf_hub_download(repo_id="hynt/F5-TTS-Vietnamese-ViVoice", filename="vocab.txt")
+    _f5_model = F5TTS(model="F5TTS_Base", ckpt_file=ckpt_path, vocab_file=vocab_path)
+    return _f5_model
+
+
+def _generate_f5_tts_batch(
+    items: list[dict],
+    ref_audio_path: str,
+    ref_text: str,
+    base_speed: float,
+) -> tuple[list[tuple[dict, np.ndarray]], int]:
+    sr = TARGET_SR
+    with _model_lock:
+        f5 = _ensure_f5_tts_locked()
+        raw_results = []
+        total = len(items)
+        for idx, it in enumerate(items, start=1):
+            wav, out_sr, _ = f5.infer(
+                ref_file=ref_audio_path,
+                ref_text=ref_text or "",
+                gen_text=it["clean_text"],
+                speed=float(base_speed),
+            )
+            arr = np.asarray(wav, dtype=np.float32)
+            if int(out_sr) != sr:
+                arr = librosa.resample(arr, orig_sr=int(out_sr), target_sr=sr).astype(np.float32)
+            raw_results.append((it, arr))
+            if idx == total or idx % 3 == 0:
+                pct = 15 + int((idx / max(1, total)) * 70)
+                emit_progress(pct, 100, f"F5-TTS Tiếng Việt: {idx}/{total} câu...")
+    return raw_results, sr
+
+
 def handle_render_batch(payload: dict) -> dict:
     t_start = time.time()
     ref_audio_path = payload["ref_audio_path"]
@@ -888,6 +933,7 @@ def handle_render_batch(payload: dict) -> dict:
     base_speed = float(payload.get("base_speed", 1.0))
     max_speedup = float(payload.get("max_speedup", 1.30))
     sync_mode = str(payload.get("sync_mode", "voice_speedup")).strip().lower()
+    tts_engine = str(payload.get("tts_engine", "omnivoice")).strip().lower()
     num_step = max(16, int(payload.get("num_step", 16)))
     batch_size = max(1, min(4, int(payload.get("batch_size", 4))))
     model_id = payload.get("model_id", "k2-fsa/OmniVoice")
@@ -920,12 +966,16 @@ def handle_render_batch(payload: dict) -> dict:
     if not valid_items:
         return {"ok": True, "results": [], "elapsed_sec": 0.0}
 
-    sorted_items = sorted(valid_items, key=lambda x: len(x["clean_text"]), reverse=True)
-    batches = _pack_length_similar_batches(sorted_items, batch_size)
-    total = len(sorted_items)
+    total = len(valid_items)
+    if tts_engine == "f5_tts":
+        emit_progress(10, 100, "Đang nạp F5-TTS Tiếng Việt (clone giọng mẫu)...")
+        raw_results, sr = _generate_f5_tts_batch(valid_items, ref_audio_path, ref_text, base_speed)
+    else:
+        sorted_items = sorted(valid_items, key=lambda x: len(x["clean_text"]), reverse=True)
+        batches = _pack_length_similar_batches(sorted_items, batch_size)
 
-    with _model_lock:
-        emit_progress(10, 100, "Đang nạp OmniVoice FP16 & mã hóa giọng mẫu...")
+        with _model_lock:
+            emit_progress(10, 100, "Đang nạp OmniVoice FP16 & mã hóa giọng mẫu...")
         model = ensure_model_loaded_locked(model_id)
         vc_prompt = get_voice_clone_prompt_locked(model, ref_audio_path, ref_text)
         sr = int(getattr(model, "sampling_rate", TARGET_SR) or TARGET_SR)
@@ -1020,6 +1070,7 @@ def handle_render_single(payload: dict) -> dict:
         "base_speed": payload.get("base_speed", 1.0),
         "max_speedup": payload.get("max_speedup", 1.30),
         "sync_mode": payload.get("sync_mode", "voice_speedup"),
+        "tts_engine": payload.get("tts_engine", "omnivoice"),
         "num_step": max(18, int(payload.get("num_step", 18))),
         "batch_size": 1,
         "model_id": payload.get("model_id", "k2-fsa/OmniVoice"),

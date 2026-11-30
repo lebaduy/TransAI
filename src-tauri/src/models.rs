@@ -68,6 +68,10 @@ fn default_sync_mode() -> String {
     "voice_speedup".to_string()
 }
 
+fn default_tts_engine() -> String {
+    "omnivoice".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OmniRenderConfig {
     pub ref_audio_path: String,
@@ -79,6 +83,8 @@ pub struct OmniRenderConfig {
     pub batch_size: usize,
     #[serde(default = "default_sync_mode")]
     pub sync_mode: String,
+    #[serde(default = "default_tts_engine")]
+    pub tts_engine: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

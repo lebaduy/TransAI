@@ -333,6 +333,7 @@ impl OmniVoiceBridge {
             "num_step": cfg.num_step,
             "batch_size": cfg.batch_size,
             "sync_mode": cfg.sync_mode,
+            "tts_engine": cfg.tts_engine,
             "segments": payload_segs,
         });
 
@@ -372,6 +373,7 @@ impl OmniVoiceBridge {
             "max_speedup": cfg.max_speedup,
             "num_step": cfg.num_step,
             "sync_mode": cfg.sync_mode,
+            "tts_engine": cfg.tts_engine,
             "segment": {
                 "id": seg.id,
                 "start": seg.start_sec,
