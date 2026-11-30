@@ -888,7 +888,7 @@ def _ensure_f5_tts_locked():
 
     emit_log("Downloading/loading F5-TTS Vietnamese (hynt/F5-TTS-Vietnamese-ViVoice)...")
     ckpt_path = hf_hub_download(repo_id="hynt/F5-TTS-Vietnamese-ViVoice", filename="model_last.pt")
-    vocab_path = hf_hub_download(repo_id="hynt/F5-TTS-Vietnamese-ViVoice", filename="vocab.txt")
+    vocab_path = hf_hub_download(repo_id="hynt/F5-TTS-Vietnamese-ViVoice", filename="config.json")
     _f5_model = F5TTS(model="F5TTS_Base", ckpt_file=ckpt_path, vocab_file=vocab_path)
     return _f5_model
 
