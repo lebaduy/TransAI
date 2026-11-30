@@ -152,6 +152,7 @@
               <button class="tab-btn" data-left-tab="translate" type="button">2. Dịch AI</button>
               <button class="tab-btn" data-left-tab="omnivoice" type="button">3. Giọng AI</button>
               <button class="tab-btn" data-left-tab="cue" type="button">4. Sửa Câu</button>
+              <button class="tab-btn" data-left-tab="slowdown" type="button">5. Tua Video</button>
             </div>
 
             <!-- Left Tab 1: Whisper -->
@@ -389,6 +390,24 @@
                 <button id="btn-cue-render" class="btn btn-primary" type="button">Đọc lại</button>
               </div>
               <div id="cue-meta-info" class="small-muted mono">Chọn câu ở bảng dưới để sửa.</div>
+            </div>
+
+            <!-- Left Tab 5: Video Slowdown Mode -->
+            <div id="left-tab-slowdown" class="tab-panel">
+              <div class="info-box">
+                <div style="font-weight:600;margin-bottom:4px;">Chế độ Tua Chậm Video (Giữ giọng 1.0x)</div>
+                <div class="small-muted" style="line-height:1.45;">
+                  Thay vì tăng tốc giọng đọc, hệ thống sẽ tự động chia nhỏ và tua chậm video tại các đoạn giọng AI dài hơn phụ đề gốc (tối thiểu 0.40x), giúp giọng lồng tiếng giữ nguyên tốc độ tự nhiên 1.0x khi đẩy sang CapCut.
+                </div>
+              </div>
+              <div class="btn-row" style="margin-top:10px;">
+                <button id="btn-send-to-capcut-slowdown" class="btn btn-primary" type="button" style="width:100%;">
+                  Đẩy Tua Chậm → CapCut
+                </button>
+              </div>
+              <div class="small-muted" style="margin-top:8px;">
+                Yêu cầu đã nhập video và tạo giọng AI cho các câu phụ đề.
+              </div>
             </div>
           </div>
         </aside>

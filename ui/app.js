@@ -1382,23 +1382,23 @@ window.dubAppBridge = {
   }),
 };
 
-const btnSendCapCut = document.getElementById("btn-send-to-capcut");
-if (btnSendCapCut) {
-  let sendingToCapCut = false;
-  btnSendCapCut.addEventListener("click", async () => {
-    if (sendingToCapCut) return;
+function wireCapCutExportButton(btn, commandName, labelTag) {
+  if (!btn) return;
+  let sending = false;
+  btn.addEventListener("click", async () => {
+    if (sending) return;
     if (!state.videoPath && !state.videoClips.length) {
       return alert("Hãy nhập video trước!");
     }
     if (!(await bakeEditedVideoIfNeeded())) return;
 
-    sendingToCapCut = true;
-    btnSendCapCut.disabled = true;
-    const oldLabel = btnSendCapCut.textContent;
-    btnSendCapCut.textContent = "Đang đẩy...";
-    beginProgress("Đang tạo dự án CapCut trên máy...");
+    sending = true;
+    btn.disabled = true;
+    const oldLabel = btn.textContent;
+    btn.textContent = "Đang đẩy...";
+    beginProgress(`Đang tạo dự án CapCut${labelTag ? ` (${labelTag})` : ""} trên máy...`);
     try {
-      const resp = await invoke("export_to_capcut_draft", {
+      const resp = await invoke(commandName, {
         request: {
           project_name: state.projectName || "AI_Dubbing",
           video_path: state.videoPath,
@@ -1410,7 +1410,7 @@ if (btnSendCapCut) {
         },
       });
       setProgress(100, 100, `Đã đẩy dự án "${resp.draft_name}" sang CapCut!`);
-      appendLog(`CapCut Draft: ${resp.draft_dir} (${resp.voice_clips} voice, ${resp.subtitle_cues} phụ đề)`);
+      appendLog(`CapCut Draft${labelTag ? ` [${labelTag}]` : ""}: ${resp.draft_dir} (${resp.voice_clips} voice, ${resp.subtitle_cues} phụ đề)`);
       alert(
         `Đã đẩy sang CapCut thành công!\n\n` +
         `Tên dự án: ${resp.draft_name}\n` +
@@ -1424,12 +1424,15 @@ if (btnSendCapCut) {
       alert(`Lỗi đẩy sang CapCut: ${e}`);
       appendLog(`Lỗi đẩy CapCut: ${e}`);
     } finally {
-      sendingToCapCut = false;
-      btnSendCapCut.disabled = false;
-      btnSendCapCut.textContent = oldLabel;
+      sending = false;
+      btn.disabled = false;
+      btn.textContent = oldLabel;
     }
   });
 }
+
+wireCapCutExportButton(document.getElementById("btn-send-to-capcut"), "export_to_capcut_draft", "");
+wireCapCutExportButton(document.getElementById("btn-send-to-capcut-slowdown"), "export_to_capcut_slowdown_draft", "Tua Chậm");
 
 async function persistProjectMeta() {
   try {

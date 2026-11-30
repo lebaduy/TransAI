@@ -340,80 +340,103 @@ def _ffmpeg_has_rubberband() -> bool:
 
 
 def _time_stretch_ffmpeg(arr: np.ndarray, sr: int, factor: float, out_dir: str, seg_id: int) -> np.ndarray:
+    """High-quality speech time-stretch using rubberband with speech-optimized params.
+
+    Strategy (priority order):
+    1. rubberband with formant=preserved, transients=smooth, window=long, pitchscale=1.0
+       — preserves natural timbre up to ~1.45x without audible artefacts.
+    2. For >1.45x: multi-pass rubberband (chain two gentle passes) to avoid ringing.
+    3. atempo fallback only if rubberband unavailable.
+    4. librosa time_stretch as last resort.
+    """
     if abs(factor - 1.0) <= 0.02:
         return arr
 
     factor = max(0.70, min(2.80, float(factor)))
     ffmpeg_bin = _resolve_ffmpeg_bin()
-    if ffmpeg_bin:
-        tmp_in = os.path.join(out_dir, f"__tmp_in_{seg_id}.wav")
-        tmp_out = os.path.join(out_dir, f"__tmp_out_{seg_id}.wav")
-        try:
-            sf.write(tmp_in, arr, sr, subtype="PCM_16")
-            # For gentle speech speedup (<= 1.22x), FFmpeg WSOLA atempo sounds warmer and avoids
-            # 24kHz phase-vocoder metallic ringing; use smooth rubberband only for larger stretches.
-            if factor > 1.22 and _ffmpeg_has_rubberband():
-                try:
-                    subprocess.run(
-                        [
-                            ffmpeg_bin,
-                            "-y",
-                            "-loglevel",
-                            "error",
-                            "-i",
-                            tmp_in,
-                            "-filter:a",
-                            f"rubberband=tempo={factor:.4f}:formant=preserved:transients=smooth",
-                            tmp_out,
-                        ],
-                        check=True,
-                        creationflags=CREATE_NO_WINDOW,
+    if not ffmpeg_bin:
+        return librosa.effects.time_stretch(arr.astype(np.float32), rate=factor).astype(np.float32)
+
+    tmp_in = os.path.join(out_dir, f"__tmp_in_{seg_id}.wav")
+    tmp_out = os.path.join(out_dir, f"__tmp_out_{seg_id}.wav")
+    try:
+        sf.write(tmp_in, arr, sr, subtype="PCM_16")
+
+        if _ffmpeg_has_rubberband():
+            try:
+                if factor <= 1.50:
+                    # Single-pass rubberband with speech-optimized settings.
+                    # window=long gives smoother phase continuity; pitchscale=1.0 locks
+                    # formants; transients=smooth avoids plosive doubling.
+                    rb_filter = (
+                        f"rubberband=tempo={factor:.4f}"
+                        f":formant=preserved:transients=smooth"
+                        f":window=long:pitchscale=1.0"
                     )
-                    y_rb, _ = sf.read(tmp_out, dtype="float32")
-                    stretched_rb = np.squeeze(y_rb).astype(np.float32)
-                    if stretched_rb.size >= 240:
-                        return stretched_rb
-                except Exception as rb_exc:
-                    emit_log(f"Rubberband fallback to atempo for #{seg_id}: {rb_exc}")
+                else:
+                    # Multi-pass: two gentle passes, e.g. 2.0x = 1.414x * 1.414x
+                    # This avoids rubberband's internal artefacts at extreme rates.
+                    import math
+                    pass1 = math.sqrt(factor)
+                    rb_filter = (
+                        f"rubberband=tempo={pass1:.4f}"
+                        f":formant=preserved:transients=smooth"
+                        f":window=long:pitchscale=1.0,"
+                        f"rubberband=tempo={pass1:.4f}"
+                        f":formant=preserved:transients=smooth"
+                        f":window=long:pitchscale=1.0"
+                    )
+                subprocess.run(
+                    [
+                        ffmpeg_bin, "-y", "-loglevel", "error",
+                        "-i", tmp_in,
+                        "-filter:a", rb_filter,
+                        tmp_out,
+                    ],
+                    check=True,
+                    creationflags=CREATE_NO_WINDOW,
+                )
+                y_rb, _ = sf.read(tmp_out, dtype="float32")
+                stretched_rb = np.squeeze(y_rb).astype(np.float32)
+                if stretched_rb.size >= 240:
+                    return stretched_rb
+            except Exception as rb_exc:
+                emit_log(f"Rubberband fallback to atempo for #{seg_id}: {rb_exc}")
 
-            filters = []
-            rem = factor
-            while rem > 2.0:
-                filters.append("atempo=2.0")
-                rem /= 2.0
-            while rem < 0.5:
-                filters.append("atempo=0.5")
-                rem /= 0.5
-            filters.append(f"atempo={rem:.4f}")
+        # atempo fallback (no rubberband available)
+        filters = []
+        rem = factor
+        while rem > 2.0:
+            filters.append("atempo=2.0")
+            rem /= 2.0
+        while rem < 0.5:
+            filters.append("atempo=0.5")
+            rem /= 0.5
+        filters.append(f"atempo={rem:.4f}")
 
-            subprocess.run(
-                [
-                    ffmpeg_bin,
-                    "-y",
-                    "-loglevel",
-                    "error",
-                    "-i",
-                    tmp_in,
-                    "-filter:a",
-                    ",".join(filters),
-                    tmp_out,
-                ],
-                check=True,
-                creationflags=CREATE_NO_WINDOW,
-            )
-            y_stretched, _ = sf.read(tmp_out, dtype="float32")
-            stretched = np.squeeze(y_stretched).astype(np.float32)
-            if stretched.size >= 240:
-                return stretched
-        except Exception as exc:
-            emit_log(f"Warning: FFmpeg time-stretch failed for #{seg_id}, falling back to librosa: {exc}")
-        finally:
-            for tmp_p in (tmp_in, tmp_out):
-                if os.path.exists(tmp_p):
-                    try:
-                        os.remove(tmp_p)
-                    except OSError:
-                        pass
+        subprocess.run(
+            [
+                ffmpeg_bin, "-y", "-loglevel", "error",
+                "-i", tmp_in,
+                "-filter:a", ",".join(filters),
+                tmp_out,
+            ],
+            check=True,
+            creationflags=CREATE_NO_WINDOW,
+        )
+        y_stretched, _ = sf.read(tmp_out, dtype="float32")
+        stretched = np.squeeze(y_stretched).astype(np.float32)
+        if stretched.size >= 240:
+            return stretched
+    except Exception as exc:
+        emit_log(f"Warning: FFmpeg time-stretch failed for #{seg_id}, falling back to librosa: {exc}")
+    finally:
+        for tmp_p in (tmp_in, tmp_out):
+            if os.path.exists(tmp_p):
+                try:
+                    os.remove(tmp_p)
+                except OSError:
+                    pass
 
     return librosa.effects.time_stretch(arr.astype(np.float32), rate=factor).astype(np.float32)
 
@@ -616,7 +639,8 @@ def _schedule_and_postprocess_batch(
         if raw_dur > elastic_window and elastic_window > 0.15:
             needed = raw_dur / elastic_window
             if needed > 1.015:
-                applied_factor = min(needed, 2.80)
+                # Cap at 1.45x to keep speech natural; beyond this, truncate with fadeout
+                applied_factor = min(needed, 1.45)
 
         pulled_by = 0.0
         scheduled_plans.append((it, clean_arr, raw_dur, voice_start, pulled_by, applied_factor, elastic_window))
@@ -633,6 +657,16 @@ def _schedule_and_postprocess_batch(
         if factor > 1.03:
             arr = _time_stretch_ffmpeg(arr, sr, factor, out_dir, seg_id)
             actual_factor = factor
+
+        # If stretched audio STILL exceeds elastic window (capped speedup),
+        # truncate with a smooth fadeout so it doesn't clip abruptly.
+        max_samples = int(elastic_win * sr) if elastic_win > 0.15 else arr.size
+        if arr.size > max_samples > 240:
+            fade_len = min(int(0.08 * sr), max_samples // 4)  # 80ms fadeout
+            arr = arr[:max_samples].copy()
+            if fade_len > 0:
+                ramp = 0.5 * (1.0 - np.cos(np.pi * np.linspace(0.0, 1.0, fade_len, dtype=np.float32)))
+                arr[-fade_len:] *= ramp[::-1]
 
         arr = _normalize_loudness(arr, sr)
         final_dur = len(arr) / float(sr)

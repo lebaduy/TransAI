@@ -1508,6 +1508,50 @@ async fn export_to_capcut_draft(
     Ok(resp)
 }
 
+#[tauri::command]
+async fn export_to_capcut_slowdown_draft(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    mut request: capcut_exporter::CapCutExportRequest,
+) -> Result<capcut_exporter::CapCutExportResponse, String> {
+    let lines_dir = state.lines_dir();
+    let mut segs = request.segments.clone();
+    segs = tokio::task::spawn_blocking(move || {
+        timeline_audio::reconcile_segments_with_disk(&lines_dir, &mut segs);
+        timeline_audio::assign_elastic_voice_starts(&mut segs);
+        segs
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    request.segments = segs;
+    if request.master_wav_path.is_none() {
+        let master = state.master_dub_wav();
+        if master.is_file() {
+            request.master_wav_path = Some(master.to_string_lossy().to_string());
+        }
+    }
+
+    let resp = capcut_exporter::export_to_capcut_slowdown(request)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let msg = format!(
+        "Đã đẩy [Tua Chậm] sang CapCut: \"{}\" ({} câu voice, {} phụ đề) -> {}",
+        resp.draft_name, resp.voice_clips, resp.subtitle_cues, resp.draft_dir
+    );
+    let _ = app.emit("dub://log", msg);
+    let _ = app.emit(
+        "dub://progress",
+        ProgressEvent {
+            stage: "capcut_slowdown".to_string(),
+            done: 100,
+            total: 100,
+            message: format!("Đã đẩy [Tua Chậm] \"{}\" sang CapCut!", resp.draft_name),
+        },
+    );
+    Ok(resp)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -1550,6 +1594,7 @@ pub fn run() {
             append_native_export_chunk,
             finalize_native_export_video,
             export_to_capcut_draft,
+            export_to_capcut_slowdown_draft,
             workspace_optimizer::analyze_wav_peaks,
             workspace_optimizer::clean_workspace_junk,
         ])
