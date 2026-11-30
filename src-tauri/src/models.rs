@@ -37,6 +37,8 @@ pub struct SrtSegment {
     #[serde(default)]
     pub voice_start_sec: Option<f64>,
     #[serde(default)]
+    pub merged_into_id: Option<usize>,
+    #[serde(default)]
     pub hide_sub: bool,
     #[serde(default)]
     pub hide_voice: bool,

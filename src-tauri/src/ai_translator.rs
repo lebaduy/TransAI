@@ -127,9 +127,10 @@ pub fn default_delta_force_glossary() -> Vec<GlossaryEntry> {
 
 pub fn default_translation_rules_prompt() -> String {
     [
-        "1. MỖI CÂU CHỈ VIẾT 1 DÒNG NGẮN GỌN (6–12 từ, tối đa 50 ký tự) để làm phụ đề không che màn hình và đọc khớp `dur_sec`.",
-        "2. DỊCH TRIỆT ĐỂ 100% sang tiếng Việt chuẩn Garena Delta Force VN; không giữ chữ Hán hay từ viết tắt tiếng Anh khó đọc; tự sửa lỗi nghe nhầm tiếng Trung của Whisper (vd: `点三买`/`点三百` -> `chấm 300`, `4BDK` -> `4 viên hạ gục`, `24万` -> `240 nghìn`, `驱干` -> `thân người`).",
-        "3. CHUYỂN HÓA TOÀN BỘ KÝ HIỆU SANG CÁCH ĐỌC CHO AI OMNIVOICE: `.300` -> `chấm 300`, `.45` -> `chấm 45`, `5.56` -> `5 chấm 56`, `7.62` -> `7 chấm 62`, `0.1s` -> `0 phẩy 1 giây`, `30m` -> `30 mét`, `15%` -> `15 phần trăm`, `240k` -> `240 nghìn`, `+15` -> `cộng 15`, `ADS` -> `mở ngắm`, `Hipfire` -> `bắn không ngắm`.",
+        "1. SÁT ĐỘ DÀI GỐC (`target_words` / `dur_sec`): Dịch câu tiếng Việt có số từ KHỚP SÁT `target_words` (±1–2 từ, tốc độ ~4.2 âm tiết/giây), viết đúng 1 dòng gọn tối đa 48 ký tự. Không thêm từ đệm dài dòng gây trễ tiếng, cũng không dịch quá cụt.",
+        "2. LIỀN MẠCH & ĐÚNG DẤU CÂU: Nếu 2 dòng nối tiếp nhau thuộc CÙNG 1 câu đang nói dở, dòng trước KHÔNG thêm dấu `.` hay `,` ở cuối và dòng sau bắt đầu bằng chữ thường. Khi sang câu mới hoặc ý mới, kết thúc câu trước bằng `.`/`?`/`!` và viết HOA chữ cái đầu câu mới.",
+        "3. STYLE GARENA DELTA FORCE VN: Văn phong bình luận/game thủ FPS nhanh, máu lửa, tự nhiên (mở ngắm, bắn không ngắm, vẩy ngắm, hạ gục, kê góc, đẩy lên, giáp xịn, đạn vàng, rút lui, Đặc vụ). Dịch triệt để 100% sang tiếng Việt, tự sửa lỗi nghe nhầm tiếng Trung của Whisper (`点三买`/`点三百` -> `chấm 300`, `4BDK` -> `4 viên hạ gục`, `24万` -> `240 nghìn`, `驱干` -> `thân người`).",
+        "4. CHUẨN HÓA ĐỌC CHO OMNIVOICE: `.300` -> `chấm 300`, `.45` -> `chấm 45`, `5.56` -> `5 chấm 56`, `7.62` -> `7 chấm 62`, `0.1s` -> `0 phẩy 1 giây`, `30m` -> `30 mét`, `15%` -> `15 phần trăm`, `240k` -> `240 nghìn`, `+15` -> `cộng 15`, `ADS` -> `mở ngắm`, `Hipfire` -> `bắn không ngắm`.",
     ]
     .join("\n")
 }
@@ -138,6 +139,7 @@ pub fn default_translation_rules_prompt() -> String {
 struct PromptLine<'a> {
     id: usize,
     dur_sec: f64,
+    target_words: usize,
     text: &'a str,
 }
 
@@ -445,23 +447,19 @@ fn build_llm_prompts(
         cfg.source_lang, cfg.target_lang
     );
 
-    let context_lines: Vec<PromptLine<'_>> = prev_context
-        .iter()
-        .map(|s| PromptLine {
+    fn to_prompt_line(s: &SrtSegment) -> PromptLine<'_> {
+        let dur = ((s.end_sec - s.start_sec).max(0.25) * 100.0).round() / 100.0;
+        let target_words = (dur * 4.2).round().clamp(2.0, 20.0) as usize;
+        PromptLine {
             id: s.id,
-            dur_sec: ((s.end_sec - s.start_sec) * 100.0).round() / 100.0,
+            dur_sec: dur,
+            target_words,
             text: s.original_text.trim(),
-        })
-        .collect();
+        }
+    }
 
-    let target_lines: Vec<PromptLine<'_>> = batch
-        .iter()
-        .map(|s| PromptLine {
-            id: s.id,
-            dur_sec: ((s.end_sec - s.start_sec) * 100.0).round() / 100.0,
-            text: s.original_text.trim(),
-        })
-        .collect();
+    let context_lines: Vec<PromptLine<'_>> = prev_context.iter().map(to_prompt_line).collect();
+    let target_lines: Vec<PromptLine<'_>> = batch.iter().map(to_prompt_line).collect();
 
     let user_prompt = format!(
         "[CONTEXT ONLY - DO NOT OUTPUT]:\n{}\n\n[TRANSLATE THESE LINES TO JSON ARRAY]:\n{}",
@@ -694,11 +692,15 @@ async fn call_ollama(
     Ok(text.to_string())
 }
 
-async fn translate_google_free_batch(
+async fn translate_google_free_batch<F>(
     client: &reqwest::Client,
     batch: &[SrtSegment],
     cfg: &TranslateConfig,
-) -> Result<HashMap<usize, String>> {
+    on_wait: &F,
+) -> Result<HashMap<usize, String>>
+where
+    F: Fn(String) + Send + Sync,
+{
     let sl = if cfg.source_lang.trim().is_empty() || cfg.source_lang == "auto" {
         "auto"
     } else {
@@ -710,12 +712,13 @@ async fn translate_google_free_batch(
         cfg.target_lang.trim()
     };
 
-    // Group lines up to ~1400 chars per request so Google gtx endpoint handles them reliably.
+    // Group lines up to ~1200 chars per request and pace calls with retry/backoff to avoid Google 429.
     let mut out_map = HashMap::new();
     let mut chunk_segs: Vec<&SrtSegment> = Vec::new();
     let mut chunk_lines: Vec<String> = Vec::new();
     let mut chunk_maps: Vec<Vec<(String, String)>> = Vec::new();
     let mut current_chars = 0usize;
+    let mut chunk_idx = 0usize;
 
     let flush = |client: &reqwest::Client,
                  segs: &[&SrtSegment],
@@ -728,42 +731,84 @@ async fn translate_google_free_batch(
         let seg_ids: Vec<usize> = segs.iter().map(|s| s.id).collect();
         let owned_maps = maps.to_vec();
         async move {
-            let encoded = urlencoding::encode(&joined);
-            let url = format!(
-                "https://translate.googleapis.com/translate_a/single?client=gtx&sl={sl}&tl={tl}&dt=t&q={encoded}"
-            );
-            let resp = client
-                .get(url)
-                .header("User-Agent", "Mozilla/5.0")
-                .send()
-                .await?
-                .error_for_status()?;
-            let arr: serde_json::Value = resp.json().await?;
-            let mut full_translated = String::new();
-            if let Some(sentences) = arr.get(0).and_then(|v| v.as_array()) {
-                for s in sentences {
-                    if let Some(piece) = s.get(0).and_then(|v| v.as_str()) {
-                        full_translated.push_str(piece);
+            let endpoints = [
+                "https://translate.googleapis.com/translate_a/single?client=gtx&dt=t",
+                "https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&dt=t",
+                "https://clients5.google.com/translate_a/single?client=gtx&dt=t",
+            ];
+            let delays_ms = [1500_u64, 3500, 7000, 12000];
+            let mut last_err: Option<anyhow::Error> = None;
+
+            for attempt in 0..=delays_ms.len() {
+                let ep = endpoints[attempt % endpoints.len()];
+                let resp_res = client
+                    .post(ep)
+                    .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
+                    .form(&[("sl", sl.as_str()), ("tl", tl.as_str()), ("q", joined.as_str())])
+                    .send()
+                    .await;
+
+                match resp_res {
+                    Ok(resp) => {
+                        let status = resp.status();
+                        if status == reqwest::StatusCode::TOO_MANY_REQUESTS
+                            || status == reqwest::StatusCode::SERVICE_UNAVAILABLE
+                        {
+                            last_err = Some(anyhow!("Google Dịch giới hạn tốc độ (HTTP {status})"));
+                            if attempt < delays_ms.len() {
+                                let wait_ms = delays_ms[attempt];
+                                on_wait(format!(
+                                    "Google Dịch bị giới hạn (429), tự thử lại sau {:.1}s...",
+                                    wait_ms as f64 / 1000.0
+                                ));
+                                tokio::time::sleep(Duration::from_millis(wait_ms)).await;
+                                continue;
+                            }
+                            break;
+                        }
+                        let resp = resp.error_for_status()?;
+                        let arr: serde_json::Value = resp.json().await?;
+                        let mut full_translated = String::new();
+                        if let Some(sentences) = arr.get(0).and_then(|v| v.as_array()) {
+                            for s in sentences {
+                                if let Some(piece) = s.get(0).and_then(|v| v.as_str()) {
+                                    full_translated.push_str(piece);
+                                }
+                            }
+                        }
+                        let split_lines: Vec<&str> = full_translated.lines().collect();
+                        let mut partial = HashMap::new();
+                        for (idx, seg_id) in seg_ids.iter().enumerate() {
+                            let raw_line = split_lines.get(idx).copied().unwrap_or("").trim();
+                            let restored =
+                                restore_glossary_placeholders(raw_line, &owned_maps[idx]);
+                            partial.insert(*seg_id, restored);
+                        }
+                        return Ok::<_, anyhow::Error>(partial);
+                    }
+                    Err(e) => {
+                        last_err = Some(e.into());
+                        if attempt < delays_ms.len() {
+                            tokio::time::sleep(Duration::from_millis(delays_ms[attempt])).await;
+                        }
                     }
                 }
             }
-            let split_lines: Vec<&str> = full_translated.lines().collect();
-            let mut partial = HashMap::new();
-            for (idx, seg_id) in seg_ids.iter().enumerate() {
-                let raw_line = split_lines.get(idx).copied().unwrap_or("").trim();
-                let restored = restore_glossary_placeholders(raw_line, &owned_maps[idx]);
-                partial.insert(*seg_id, restored);
-            }
-            Ok::<_, anyhow::Error>(partial)
+
+            Err(last_err.unwrap_or_else(|| anyhow!("Google Dịch thất bại sau nhiều lần thử lại")))
         }
     };
 
     for seg in batch {
         let clean = seg.original_text.replace('\n', " ").trim().to_string();
         let (protected, mapping) = protect_glossary_placeholders(&clean, &cfg.glossary);
-        if !chunk_segs.is_empty() && current_chars + protected.len() > 1400 {
+        if !chunk_segs.is_empty() && current_chars + protected.len() > 1200 {
+            if chunk_idx > 0 {
+                tokio::time::sleep(Duration::from_millis(750)).await;
+            }
             let res = flush(client, &chunk_segs, &chunk_lines, &chunk_maps).await?;
             out_map.extend(res);
+            chunk_idx += 1;
             chunk_segs.clear();
             chunk_lines.clear();
             chunk_maps.clear();
@@ -776,6 +821,9 @@ async fn translate_google_free_batch(
     }
 
     if !chunk_segs.is_empty() {
+        if chunk_idx > 0 {
+            tokio::time::sleep(Duration::from_millis(750)).await;
+        }
         let res = flush(client, &chunk_segs, &chunk_lines, &chunk_maps).await?;
         out_map.extend(res);
     }
@@ -810,12 +858,17 @@ where
         let batch = &segments[chunk_start..chunk_end];
         let prev_start = chunk_start.saturating_sub(3);
         let prev_context = &segments[prev_start..chunk_start];
+        let on_wait = |msg: String| on_progress(chunk_start, total, msg);
 
         let translated_map = match cfg.provider.as_str() {
-            "google_free" => translate_google_free_batch(&client, batch, cfg).await?,
+            "google_free" => {
+                if chunk_start > 0 {
+                    tokio::time::sleep(Duration::from_millis(850)).await;
+                }
+                translate_google_free_batch(&client, batch, cfg, &on_wait).await?
+            }
             "gemini" | "openai" | "ollama" => {
                 let (sys_p, usr_p) = build_llm_prompts(batch, prev_context, cfg);
-                let on_wait = |msg: String| on_progress(chunk_start, total, msg);
                 let raw_resp = match cfg.provider.as_str() {
                     "gemini" => call_gemini(&client, cfg, &sys_p, &usr_p, on_wait).await?,
                     "openai" => {

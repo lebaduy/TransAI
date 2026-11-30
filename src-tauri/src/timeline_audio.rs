@@ -138,85 +138,12 @@ fn round3(v: f64) -> f64 {
     (v * 1000.0).round() / 1000.0
 }
 
-/// Compute elastic start times (in seconds) for chronologically ordered active segments.
-/// If a previous segment ended early and left breathing room (`<= 2.2s`), a tight following segment
-/// can pull its start earlier for natural continuous speech instead of forcing harsh speedup.
 pub fn compute_elastic_voice_starts(ordered_active: &[(&SrtSegment, f64)]) -> Vec<f64> {
-    let n = ordered_active.len();
-    if n == 0 {
-        return Vec::new();
-    }
-
-    const MIN_GAP: f64 = 0.045;
-    const SCENE_BREAK: f64 = 2.20;
-    const MAX_EARLY_PULL: f64 = 2.20;
-
-    let mut latest_end = vec![0.0_f64; n];
-    latest_end[n - 1] = ordered_active[n - 1]
-        .0
-        .end_sec
-        .max(ordered_active[n - 1].0.start_sec + ordered_active[n - 1].1)
-        + 1.5;
-
-    for i in (0..n.saturating_sub(1)).rev() {
-        let (seg, _) = ordered_active[i];
-        let (next_seg, next_dur) = ordered_active[i + 1];
-        if next_seg.start_sec - seg.end_sec > SCENE_BREAK {
-            latest_end[i] = (next_seg.start_sec - MIN_GAP).max(seg.end_sec);
-        } else {
-            let max_next_finish = latest_end[i + 1];
-            // Keep next_seg anchored at or before next_seg.start_sec so tight cues borrow prior spare room
-            // instead of needlessly pushing the next subtitle late.
-            let next_latest_start = (max_next_finish - next_dur).min(next_seg.start_sec);
-            let soft_limit = (next_seg.start_sec - MIN_GAP).max(seg.start_sec + 0.15);
-            latest_end[i] = (next_latest_start - MIN_GAP).clamp(seg.start_sec + 0.15, soft_limit);
-        }
-    }
-
-    let mut starts = Vec::with_capacity(n);
-    let mut prev_actual_end = 0.0_f64;
-
-    for i in 0..n {
-        let (seg, dur) = ordered_active[i];
-        let nom_start = seg.start_sec.max(0.0);
-
-        let mut start = if i == 0 {
-            nom_start
-        } else if nom_start < prev_actual_end + 0.04 {
-            // Avoid collision with previous utterance
-            prev_actual_end + 0.04
-        } else if let Some(vs) = seg.voice_start_sec {
-            // Respect sidecar-computed elastic start if collision-free and reasonable
-            vs.clamp(prev_actual_end + MIN_GAP, nom_start)
-        } else {
-            let (prev_seg, _) = ordered_active[i - 1];
-            let gap_from_prev_sub = nom_start - prev_seg.end_sec;
-            if gap_from_prev_sub <= SCENE_BREAK
-                && prev_actual_end + MIN_GAP < nom_start
-                && nom_start + dur > latest_end[i] + 0.05
-            {
-                let earliest = (prev_actual_end + MIN_GAP)
-                    .max(prev_seg.start_sec + 0.20)
-                    .max(nom_start - MAX_EARLY_PULL);
-                let needed_pull = (nom_start + dur) - latest_end[i];
-                let mut pulled = (nom_start - needed_pull).max(earliest);
-                if pulled - (prev_actual_end + MIN_GAP) < 0.22 {
-                    pulled = (prev_actual_end + 0.055).min(nom_start);
-                }
-                pulled.max(0.0)
-            } else {
-                nom_start
-            }
-        };
-
-        if i > 0 && start < prev_actual_end + 0.04 {
-            start = prev_actual_end + 0.04;
-        }
-        starts.push(round3(start));
-        prev_actual_end = start + dur.max(0.01);
-    }
-
-    starts
+    // Absolute timecode invariant: every voice clip MUST start at its exact subtitle start_sec (0 ms drift).
+    ordered_active
+        .iter()
+        .map(|(seg, _)| round3(seg.start_sec.max(0.0)))
+        .collect()
 }
 
 pub fn assign_elastic_voice_starts(segments: &mut [SrtSegment]) {
@@ -291,9 +218,6 @@ pub fn assemble_timeline_wav(
         });
     }
 
-    let refs: Vec<(&SrtSegment, f64)> = loaded.iter().map(|c| (c.seg, c.dur_sec)).collect();
-    let planned_starts = compute_elastic_voice_starts(&refs);
-
     let last_end = ordered
         .iter()
         .map(|s| s.end_sec.max(0.0))
@@ -301,31 +225,37 @@ pub fn assemble_timeline_wav(
     let initial_len = (((last_end + 3.0) * TARGET_SAMPLE_RATE as f64).ceil() as usize).max(24_000);
     let mut timeline = vec![0.0f32; initial_len];
 
-    let gap_samples = (0.04 * TARGET_SAMPLE_RATE as f64) as usize;
+    let gap_samples = (0.015 * TARGET_SAMPLE_RATE as f64) as usize;
     let mut actual_end_sample = 0usize;
     let mut rendered_lines = 0usize;
-    let mut adjusted_overlaps = 0usize;
+    let adjusted_overlaps = 0usize;
 
-    for (idx, clip) in loaded.into_iter().enumerate() {
-        let planned_s = planned_starts.get(idx).copied().unwrap_or(clip.seg.start_sec);
-        let mut start_idx = (planned_s.max(0.0) * TARGET_SAMPLE_RATE as f64).round() as usize;
-        let nom_idx = (clip.seg.start_sec.max(0.0) * TARGET_SAMPLE_RATE as f64).round() as usize;
-        if start_idx < actual_end_sample {
-            start_idx = actual_end_sample + gap_samples;
-        }
-        if start_idx > nom_idx + 120 {
-            adjusted_overlaps += 1;
-        }
-
-        let end_idx = start_idx + clip.samples.len();
+    let total_loaded = loaded.len();
+    for idx in 0..total_loaded {
+        let start_idx = (loaded[idx].seg.start_sec.max(0.0) * TARGET_SAMPLE_RATE as f64).round() as usize;
+        let max_len = if idx + 1 < total_loaded {
+            let next_idx = (loaded[idx + 1].seg.start_sec.max(0.0) * TARGET_SAMPLE_RATE as f64).round() as usize;
+            next_idx.saturating_sub(start_idx + gap_samples).max(240)
+        } else {
+            loaded[idx].samples.len()
+        };
+        let write_len = loaded[idx].samples.len().min(max_len);
+        let end_idx = start_idx + write_len;
         if end_idx > timeline.len() {
             timeline.resize(end_idx + TARGET_SAMPLE_RATE as usize, 0.0);
         }
 
-        for (offset, sample) in clip.samples.iter().enumerate() {
-            timeline[start_idx + offset] += *sample;
+        let fade_tail = (0.012 * TARGET_SAMPLE_RATE as f64).round() as usize;
+        let was_capped = write_len < loaded[idx].samples.len();
+        for offset in 0..write_len {
+            let mut s = loaded[idx].samples[offset];
+            if was_capped && write_len > fade_tail && offset >= write_len - fade_tail {
+                let t = (write_len - offset) as f32 / fade_tail as f32;
+                s *= t;
+            }
+            timeline[start_idx + offset] += s;
         }
-        actual_end_sample = end_idx;
+        actual_end_sample = actual_end_sample.max(end_idx);
         rendered_lines += 1;
     }
 
@@ -447,9 +377,9 @@ mod tests {
         let out_wav = tmp.join("master.wav");
         let summary = assemble_timeline_wav(&segs, &out_wav).unwrap();
         assert_eq!(summary.rendered_lines, 2);
-        assert_eq!(summary.adjusted_overlaps, 1);
-        // Clip 1 ends at 2.0s + 0.04s gap + 0.5s clip2 = 2.54s
-        assert!(summary.total_duration_sec >= 2.53);
+        // Zero-drift invariant: clip 2 stays anchored at exact 1.2s (never pushed late)
+        assert_eq!(summary.adjusted_overlaps, 0);
+        assert!((summary.total_duration_sec - 2.5).abs() < 0.05);
         let assembled = read_wav_mono_24k(&out_wav).unwrap();
         assert!(!assembled.is_empty());
 
@@ -543,8 +473,7 @@ mod tests {
 
         assign_elastic_voice_starts(&mut segs);
         let vs2 = segs[1].voice_start_sec.unwrap();
-        assert!(vs2 < 2.4, "Expected Cue 2 to pull earlier from 3.0s, got {vs2}");
-        assert!(vs2 >= 1.045, "Cue 2 must stay after Cue 1 end + gap, got {vs2}");
+        assert!((vs2 - 3.0).abs() < 1e-6, "Expected exact timecode 3.0s, got {vs2}");
 
         let out_wav = tmp.join("elastic.wav");
         let summary = assemble_timeline_wav(&segs, &out_wav).unwrap();

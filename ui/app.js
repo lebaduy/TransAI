@@ -2741,7 +2741,9 @@ function renderSubtitleTable() {
     if (idx === state.selectedCueIdx) tr.classList.add("active-row");
 
     let statusHtml = `<span class="small-muted">Chưa render</span>`;
-    if (seg.hide_voice) {
+    if (seg.merged_into_id) {
+      statusHtml = `<span class="pill pill-ok">Gộp theo #${seg.merged_into_id}</span>`;
+    } else if (seg.hide_voice) {
       statusHtml = `<span class="pill pill-muted">Đã xóa Voice</span>`;
     } else if (seg.wav_path) {
       const spd = seg.applied_speedup || 1.0;

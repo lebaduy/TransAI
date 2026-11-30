@@ -343,14 +343,16 @@ def _time_stretch_ffmpeg(arr: np.ndarray, sr: int, factor: float, out_dir: str, 
     if abs(factor - 1.0) <= 0.02:
         return arr
 
-    factor = max(0.70, min(1.50, float(factor)))
+    factor = max(0.70, min(2.80, float(factor)))
     ffmpeg_bin = _resolve_ffmpeg_bin()
     if ffmpeg_bin:
         tmp_in = os.path.join(out_dir, f"__tmp_in_{seg_id}.wav")
         tmp_out = os.path.join(out_dir, f"__tmp_out_{seg_id}.wav")
         try:
             sf.write(tmp_in, arr, sr, subtype="PCM_16")
-            if _ffmpeg_has_rubberband():
+            # For gentle speech speedup (<= 1.22x), FFmpeg WSOLA atempo sounds warmer and avoids
+            # 24kHz phase-vocoder metallic ringing; use smooth rubberband only for larger stretches.
+            if factor > 1.22 and _ffmpeg_has_rubberband():
                 try:
                     subprocess.run(
                         [
@@ -361,7 +363,7 @@ def _time_stretch_ffmpeg(arr: np.ndarray, sr: int, factor: float, out_dir: str, 
                             "-i",
                             tmp_in,
                             "-filter:a",
-                            f"rubberband=tempo={factor:.4f}:formant=preserved:transients=crisp",
+                            f"rubberband=tempo={factor:.4f}:formant=preserved:transients=smooth",
                             tmp_out,
                         ],
                         check=True,
@@ -419,10 +421,10 @@ def _time_stretch_ffmpeg(arr: np.ndarray, sr: int, factor: float, out_dir: str, 
 def _compact_internal_pauses(
     arr: np.ndarray,
     sr: int,
-    max_pause_sec: float = 0.13,
-    silence_db: float = 34.0,
+    max_pause_sec: float = 0.24,
+    silence_db: float = 45.0,
 ) -> np.ndarray:
-    if arr.size < int(sr * 0.45):
+    if arr.size < int(sr * 0.60):
         return arr
     try:
         intervals = librosa.effects.split(arr, top_db=silence_db, frame_length=512, hop_length=128)
@@ -431,11 +433,18 @@ def _compact_internal_pauses(
     if len(intervals) <= 1:
         return arr
 
-    max_gap_samples = max(240, int(max_pause_sec * sr))
-    keep_pause_thresh = int(0.18 * sr)
-    fade_samples = min(int(0.006 * sr), 144)
+    max_gap_samples = max(480, int(max_pause_sec * sr))
+    keep_pause_thresh = int(0.42 * sr)
+    fade_samples = min(int(0.012 * sr), 288)
+    pad_head = int(0.025 * sr)
+    pad_tail = int(0.095 * sr)
 
     pieces = []
+    first_s = int(intervals[0][0])
+    head_s = max(0, first_s - pad_head)
+    if head_s < first_s:
+        pieces.append(arr[head_s:first_s])
+
     for idx, (s, e) in enumerate(intervals):
         s_i = int(s)
         e_i = int(e)
@@ -456,6 +465,11 @@ def _compact_internal_pauses(
                 pieces.append(arr[prev_e:s_i])
         pieces.append(arr[s_i:e_i])
 
+    last_e = int(intervals[-1][1])
+    tail_e = min(arr.size, last_e + pad_tail)
+    if tail_e > last_e:
+        pieces.append(arr[last_e:tail_e])
+
     out = np.concatenate(pieces).astype(np.float32)
     return out if out.size >= 240 else arr
 
@@ -463,8 +477,8 @@ def _compact_internal_pauses(
 def _normalize_loudness(
     arr: np.ndarray,
     sr: int,
-    target_rms: float = 0.145,
-    peak_ceiling: float = 0.92,
+    target_rms: float = 0.105,
+    peak_ceiling: float = 0.89,
 ) -> np.ndarray:
     out = np.nan_to_num(np.atleast_1d(np.squeeze(arr)).astype(np.float32), nan=0.0, posinf=0.0, neginf=0.0)
     if out.size == 0:
@@ -474,20 +488,23 @@ def _normalize_loudness(
     active = out[np.abs(out) > 0.008]
     rms = float(np.sqrt(np.mean(np.square(active)))) if active.size >= 120 else float(np.sqrt(np.mean(np.square(out))))
     if rms > 1e-4:
-        gain = min(target_rms / rms, 8.0)
+        gain = min(target_rms / rms, 5.5)
         out = out * gain
 
     peak = float(np.max(np.abs(out)))
     if peak > peak_ceiling:
-        out = np.tanh(out / (peak * 0.92)) * peak_ceiling
+        out = out * (peak_ceiling / peak)
 
-    fade = min(int(0.008 * sr), out.size // 2)
-    if fade > 0:
-        ramp = 0.5 * (1.0 - np.cos(np.pi * np.linspace(0.0, 1.0, fade, dtype=np.float32)))
-        out[:fade] *= ramp
-        out[-fade:] *= ramp[::-1]
+    fade_in = min(int(0.008 * sr), out.size // 4)
+    fade_out = min(int(0.018 * sr), out.size // 4)
+    if fade_in > 0:
+        ramp_in = 0.5 * (1.0 - np.cos(np.pi * np.linspace(0.0, 1.0, fade_in, dtype=np.float32)))
+        out[:fade_in] *= ramp_in
+    if fade_out > 0:
+        ramp_out = 0.5 * (1.0 - np.cos(np.pi * np.linspace(0.0, 1.0, fade_out, dtype=np.float32)))
+        out[-fade_out:] *= ramp_out[::-1]
 
-    return np.clip(out, -0.96, 0.96).astype(np.float32)
+    return np.clip(out, -0.95, 0.95).astype(np.float32)
 
 
 def _validate_speech_audio(arr: np.ndarray, sr: int, norm_text: str) -> tuple[bool, str]:
@@ -500,12 +517,12 @@ def _validate_speech_audio(arr: np.ndarray, sr: int, norm_text: str) -> tuple[bo
     if peak < 0.015:
         return False, f"near-silent peak={peak:.4f}"
 
-    trimmed, _ = librosa.effects.trim(vec, top_db=32)
+    trimmed, _ = librosa.effects.trim(vec, top_db=42)
     if trimmed.size < 240:
         return False, "trimmed to silence"
     dur = trimmed.size / float(sr)
     active_rms = float(np.sqrt(np.mean(np.square(trimmed))))
-    if active_rms < 0.005:
+    if active_rms < 0.004:
         return False, f"low active rms={active_rms:.4f}"
 
     wc = max(1, len((norm_text or "").split()))
@@ -526,10 +543,14 @@ def _prepare_clean_speech_array(raw_arr: np.ndarray, sr: int) -> tuple[np.ndarra
         neginf=0.0,
     )
     if arr.size >= 480:
-        trimmed, _ = librosa.effects.trim(arr, top_db=32)
-        if trimmed.size >= 240:
-            arr = trimmed
-    arr = _compact_internal_pauses(arr, sr, max_pause_sec=0.12, silence_db=34.0)
+        _, idx = librosa.effects.trim(arr, top_db=46)
+        pad_head = int(0.025 * sr)
+        pad_tail = int(0.095 * sr)
+        start_i = max(0, int(idx[0]) - pad_head)
+        end_i = min(arr.size, int(idx[1]) + pad_tail)
+        if end_i - start_i >= 240:
+            arr = arr[start_i:end_i]
+    arr = _compact_internal_pauses(arr, sr, max_pause_sec=0.24, silence_db=45.0)
     if arr.size < 240:
         arr = np.pad(arr, (0, 240 - arr.size), mode="constant")
     return arr, len(arr) / float(sr)
@@ -552,10 +573,10 @@ def _schedule_and_postprocess_batch(
     if not raw_results:
         return {}
 
-    MIN_BREATH_GAP = 0.055
+    MIN_BREATH_GAP = 0.045
     SCENE_BREAK_GAP = 2.20
     MAX_EARLY_PULL = 2.20
-    SOFT_SPILL_ALLOWANCE = 0.30
+    SOFT_SPILL_ALLOWANCE = 0.0
 
     chrono = sorted(raw_results, key=lambda pair: (float(pair[0]["start"]), int(pair[0]["id"])))
     prepared = []
@@ -571,100 +592,33 @@ def _schedule_and_postprocess_batch(
         e_i = float(it_i["end"])
         if i == n - 1:
             next_s_ext = it_i.get("next_start")
-            if next_s_ext is not None and float(next_s_ext) > e_i + 0.05:
-                gap_after = float(next_s_ext) - e_i
-                slack = min(1.50, gap_after * 0.72) if gap_after > SCENE_BREAK_GAP else max(0.0, gap_after - MIN_BREATH_GAP)
-                latest_avail_end[i] = e_i + slack
+            if next_s_ext is not None and float(next_s_ext) > s_i + 0.15:
+                latest_avail_end[i] = max(e_i, float(next_s_ext) - 0.015)
             else:
-                latest_avail_end[i] = max(e_i, s_i + raw_dur_i) + 1.40
+                latest_avail_end[i] = max(e_i, s_i + raw_dur_i)
         else:
-            it_next, _, raw_dur_next = prepared[i + 1]
+            it_next, _, _ = prepared[i + 1]
             s_next = float(it_next["start"])
-            if s_next - e_i > SCENE_BREAK_GAP:
-                latest_avail_end[i] = max(e_i, s_next - MIN_BREATH_GAP)
-            else:
-                next_finish_max = latest_avail_end[i + 1]
-                # Allow next cue up to +0.50s spillover or pulling into gap if it's shorter
-                next_latest_start = max(
-                    s_next - MIN_BREATH_GAP,
-                    min(s_next + 0.50, next_finish_max - min(raw_dur_next, (next_finish_max - s_next) + 0.30)),
-                )
-                latest_avail_end[i] = max(e_i, min(next_latest_start, s_next + 0.45) - MIN_BREATH_GAP)
+            latest_avail_end[i] = max(s_i + 0.15, s_next - 0.015)
 
     scheduled_plans = []
-    prev_voice_end = 0.0
-    prev_sub_start = 0.0
-    prev_sub_end = 0.0
 
     for i, (it, clean_arr, raw_dur) in enumerate(prepared):
         seg_id = int(it["id"])
         s_i = max(0.0, float(it["start"]))
         e_i = max(s_i + 0.15, float(it["end"]))
-        target_dur = e_i - s_i
-
-        # For single-segment calls or batch gaps, check external prev context if i == 0
-        has_prev = i > 0 or (it.get("prev_voice_end") is not None and float(it["prev_voice_end"]) > 0.0)
-        if i == 0 and it.get("prev_voice_end") is not None:
-            p_v_end = float(it["prev_voice_end"])
-            p_s_start = float(it.get("prev_sub_start") or 0.0)
-            p_s_end = float(it.get("prev_sub_end") or p_v_end)
-        else:
-            p_v_end = prev_voice_end
-            p_s_start = prev_sub_start
-            p_s_end = prev_sub_end
-
-        avail_end = max(e_i, latest_avail_end[i])
-        gap_from_prev_sub = s_i - p_s_end
-
-        if has_prev and gap_from_prev_sub <= SCENE_BREAK_GAP and p_v_end + MIN_BREATH_GAP < s_i:
-            earliest_start = max(
-                p_v_end + MIN_BREATH_GAP,
-                p_s_start + 0.20,
-                s_i - MAX_EARLY_PULL,
-                0.0,
-            )
-        elif has_prev and p_v_end > 0.0:
-            earliest_start = max(s_i, p_v_end + MIN_BREATH_GAP)
-        else:
-            earliest_start = s_i
-
-        if has_prev and s_i < p_v_end + MIN_BREATH_GAP:
-            # Must push slightly forward if previous clipped right up to s_i
-            voice_start = max(s_i, p_v_end + MIN_BREATH_GAP)
-        elif s_i + raw_dur <= avail_end + 0.12:
-            # Already fits nicely at original timestamp
-            voice_start = s_i
-        else:
-            # Pull voice earlier into previous leftover time first!
-            needed_pull = max(0.0, (s_i + raw_dur) - avail_end)
-            voice_start = max(earliest_start, s_i - needed_pull)
-            if has_prev and needed_pull > 0.02 and (voice_start - (p_v_end + MIN_BREATH_GAP)) < 0.22:
-                voice_start = min(s_i, max(earliest_start, p_v_end + 0.065))
-
-        pulled_by = max(0.0, s_i - voice_start)
-        elastic_window = max(0.20, avail_end - voice_start)
-        soft_window = elastic_window + (SOFT_SPILL_ALLOWANCE if i < n - 1 else 0.55)
+        # Absolute timecode invariant: start MUST match subtitle timecode with 0 ms shift.
+        voice_start = s_i
+        avail_end = latest_avail_end[i]
+        elastic_window = max(0.15, avail_end - voice_start)
 
         applied_factor = 1.0
-        if raw_dur > soft_window and elastic_window > 0.20 and max_speedup > 1.015:
-            needed = raw_dur / soft_window
-            hard_cap = min(float(max_speedup), 1.24) if raw_dur > elastic_window * 1.45 else min(float(max_speedup), 1.18)
-            candidate = min(needed, hard_cap)
-            if candidate > 1.03:
-                applied_factor = candidate
-        elif float(base_speed) < 0.96:
-            wc = max(1, len((it.get("clean_text") or "").split()))
-            words_per_sec = wc / max(0.25, raw_dur)
-            if wc >= 4 and words_per_sec < 2.1:
-                nudge = min(1.08, 2.2 / max(0.5, words_per_sec))
-                if nudge > 1.03:
-                    applied_factor = nudge
+        if raw_dur > elastic_window and elastic_window > 0.15:
+            needed = raw_dur / elastic_window
+            if needed > 1.015:
+                applied_factor = min(needed, 2.80)
 
-        est_final_dur = raw_dur / applied_factor
-        prev_voice_end = voice_start + est_final_dur
-        prev_sub_start = s_i
-        prev_sub_end = e_i
-
+        pulled_by = 0.0
         scheduled_plans.append((it, clean_arr, raw_dur, voice_start, pulled_by, applied_factor, elastic_window))
 
     def _finish_one(plan_tuple):

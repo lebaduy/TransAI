@@ -416,3 +416,170 @@ impl OmniVoiceBridge {
         Ok(())
     }
 }
+
+fn has_separating_punct_end(text: &str) -> bool {
+    let t = text.trim_end_matches(|c: char| {
+        c.is_whitespace() || c == '"' || c == '\'' || c == ')' || c == ']' || c == '”'
+    });
+    t.ends_with('.')
+        || t.ends_with(',')
+        || t.ends_with('!')
+        || t.ends_with('?')
+        || t.ends_with(';')
+        || t.ends_with(':')
+        || t.ends_with('…')
+        || t.ends_with('。')
+        || t.ends_with('，')
+        || t.ends_with('！')
+        || t.ends_with('？')
+        || t.ends_with('；')
+        || t.ends_with('：')
+}
+
+fn starts_with_uppercase(text: &str) -> bool {
+    let trimmed = text.trim_start_matches(|c: char| {
+        c.is_whitespace() || c == '"' || c == '\'' || c == '(' || c == '[' || c == '“'
+    });
+    trimmed
+        .chars()
+        .next()
+        .map(|c| c.is_uppercase())
+        .unwrap_or(false)
+}
+
+/// Group consecutive subtitle segments belonging to the same spoken sentence into a single
+/// continuous OmniVoice segment so TTS stays synced to video speech.
+/// Only merges when `prev` has NO trailing separating punctuation, `cur` starts with lowercase,
+/// and the gap is tight (`<= 0.35s`); otherwise splits into separate audio clips.
+/// Returns `(grouped_segments, follower_to_lead_id_map)`.
+pub fn build_sentence_voice_segments(
+    all_segments: &[SrtSegment],
+) -> (Vec<SrtSegment>, std::collections::HashMap<usize, usize>) {
+    let mut active: Vec<SrtSegment> = all_segments
+        .iter()
+        .filter(|s| {
+            !s.hide_voice
+                && (!s.translated_text.trim().is_empty() || !s.original_text.trim().is_empty())
+        })
+        .cloned()
+        .collect();
+    active.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec).then(a.id.cmp(&b.id)));
+
+    let mut grouped: Vec<SrtSegment> = Vec::new();
+    let mut follower_to_lead = std::collections::HashMap::new();
+    let mut last_end_in_group = 0.0_f64;
+    let mut last_text_in_group = String::new();
+
+    for seg in active {
+        let cur_txt = if seg.translated_text.trim().is_empty() {
+            seg.original_text.trim()
+        } else {
+            seg.translated_text.trim()
+        }
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+
+        if cur_txt.is_empty() {
+            continue;
+        }
+
+        let can_merge = if let Some(prev_group) = grouped.last() {
+            let gap = seg.start_sec - last_end_in_group;
+            let new_span = seg.end_sec - prev_group.start_sec;
+            let combined_chars = prev_group.translated_text.chars().count() + 1 + cur_txt.chars().count();
+            gap <= 0.35
+                && !has_separating_punct_end(&last_text_in_group)
+                && !starts_with_uppercase(&cur_txt)
+                && combined_chars <= 200
+                && new_span <= 12.0
+        } else {
+            false
+        };
+
+        if can_merge {
+            if let Some(prev_group) = grouped.last_mut() {
+                prev_group.translated_text.push(' ');
+                prev_group.translated_text.push_str(&cur_txt);
+                prev_group.end_sec = prev_group.end_sec.max(seg.end_sec);
+                follower_to_lead.insert(seg.id, prev_group.id);
+                last_end_in_group = seg.end_sec;
+                last_text_in_group = cur_txt;
+            }
+        } else {
+            let mut lead = seg.clone();
+            lead.translated_text = cur_txt.clone();
+            last_end_in_group = lead.end_sec;
+            last_text_in_group = cur_txt;
+            grouped.push(lead);
+        }
+    }
+
+    (grouped, follower_to_lead)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_build_sentence_voice_groups_merges_same_sentence_and_splits_next() {
+        let segs = vec![
+            SrtSegment {
+                id: 1,
+                start_sec: 0.0,
+                end_sec: 1.4,
+                original_text: "1".into(),
+                translated_text: "Những pha xử lý thần sầu".into(),
+                ..Default::default()
+            },
+            SrtSegment {
+                id: 2,
+                start_sec: 1.45,
+                end_sec: 2.5,
+                original_text: "2".into(),
+                translated_text: "của cao thủ".into(),
+                ..Default::default()
+            },
+            SrtSegment {
+                id: 3,
+                start_sec: 2.55,
+                end_sec: 3.9,
+                original_text: "3".into(),
+                translated_text: "mà Hào Thiên gặp phải".into(),
+                ..Default::default()
+            },
+            SrtSegment {
+                id: 4,
+                start_sec: 3.95, // starts with uppercase even without period on #3 -> MUST SPLIT
+                end_sec: 5.5,
+                original_text: "4".into(),
+                translated_text: "Cao thủ né đạn súng ngắm,".into(),
+                ..Default::default()
+            },
+            SrtSegment {
+                id: 5,
+                start_sec: 5.55, // #4 ended with comma -> MUST SPLIT
+                end_sec: 6.8,
+                original_text: "5".into(),
+                translated_text: "rồi bắn trả ngay".into(),
+                ..Default::default()
+            },
+        ];
+
+        let (grouped, followers) = build_sentence_voice_segments(&segs);
+        assert_eq!(grouped.len(), 3);
+        assert_eq!(grouped[0].id, 1);
+        assert_eq!(grouped[0].end_sec, 3.9);
+        assert_eq!(
+            grouped[0].translated_text,
+            "Những pha xử lý thần sầu của cao thủ mà Hào Thiên gặp phải"
+        );
+        assert_eq!(followers.get(&2), Some(&1));
+        assert_eq!(followers.get(&3), Some(&1));
+        assert!(!followers.contains_key(&4));
+        assert!(!followers.contains_key(&5));
+        assert_eq!(grouped[1].id, 4);
+        assert_eq!(grouped[2].id, 5);
+    }
+}

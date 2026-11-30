@@ -659,7 +659,13 @@ async fn render_all_omnivoice(
         .map_err(|e| e.to_string())?;
 
     let mut updated_segments = segments;
-    let target_segments = if only_missing.unwrap_or(false) {
+    if only_missing.unwrap_or(false) {
+        for seg in &mut updated_segments {
+            if seg.merged_into_id.is_some() {
+                seg.hide_voice = false;
+                seg.merged_into_id = None;
+            }
+        }
         let ldir = lines_dir.clone();
         updated_segments = tokio::task::spawn_blocking(move || {
             timeline_audio::reconcile_segments_with_disk(&ldir, &mut updated_segments);
@@ -667,13 +673,55 @@ async fn render_all_omnivoice(
         })
         .await
         .map_err(|e| e.to_string())?;
-        updated_segments
+    } else {
+        // Fresh full render: unhide previously merged/auto-hidden segments so grouping recalculates cleanly.
+        for seg in &mut updated_segments {
+            seg.hide_voice = false;
+            seg.merged_into_id = None;
+        }
+    }
+
+    let (grouped_all, follower_to_lead) = omnivoice_bridge::build_sentence_voice_segments(&updated_segments);
+    if !follower_to_lead.is_empty() {
+        let _ = app.emit(
+            "dub://log",
+            format!(
+                "Gộp {} đoạn phụ đề liên tiếp thuộc cùng câu để đọc liền mạch ({} audio tổng).",
+                follower_to_lead.len(),
+                grouped_all.len()
+            ),
+        );
+    }
+
+    for seg in &mut updated_segments {
+        if let Some(&lead_id) = follower_to_lead.get(&seg.id) {
+            seg.hide_voice = true;
+            seg.merged_into_id = Some(lead_id);
+            seg.wav_path = None;
+            seg.raw_dur = None;
+            seg.final_dur = None;
+            seg.applied_speedup = None;
+            seg.voice_start_sec = None;
+            let stale_wav = lines_dir.join(format!("line_{:04}.wav", seg.id));
+            if stale_wav.is_file() {
+                let _ = std::fs::remove_file(stale_wav);
+            }
+        }
+    }
+
+    let target_segments = if only_missing.unwrap_or(false) {
+        let missing_ids: HashSet<usize> = updated_segments
             .iter()
             .filter(|s| s.wav_path.is_none() && !s.hide_voice)
+            .map(|s| s.id)
+            .collect();
+        grouped_all
+            .iter()
+            .filter(|g| missing_ids.contains(&g.id))
             .cloned()
             .collect::<Vec<_>>()
     } else {
-        updated_segments.clone()
+        grouped_all.clone()
     };
 
     let (results, elapsed_sec) = if target_segments.is_empty() {
@@ -690,7 +738,7 @@ async fn render_all_omnivoice(
     } else {
         let render_res = {
             let mut omni = state.omnivoice.lock().await;
-            omni.render_batch(&app, &target_segments, &updated_segments, &config, &lines_dir)
+            omni.render_batch(&app, &target_segments, &grouped_all, &config, &lines_dir)
                 .await
         };
 

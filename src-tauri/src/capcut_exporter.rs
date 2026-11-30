@@ -372,9 +372,7 @@ pub fn write_capcut_draft_bundle(
     voice_segs_sorted.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec).then(a.id.cmp(&b.id)));
 
     let mut voice_track_segments: Vec<Value> = Vec::new();
-    let mut prev_voice_end_us: i64 = 0;
-
-    for seg in &voice_segs_sorted {
+    for (idx, seg) in voice_segs_sorted.iter().enumerate() {
         let wav_p = Path::new(seg.wav_path.as_deref().unwrap());
         let dur_us = seg
             .final_dur
@@ -383,10 +381,25 @@ pub fn write_capcut_draft_bundle(
             .or_else(|| wav_duration_us(wav_p))
             .unwrap_or_else(|| sec_to_us(seg.end_sec - seg.start_sec).max(200_000));
 
-        let nom_start_us = sec_to_us(seg.voice_start_sec.unwrap_or(seg.start_sec));
-        let start_us = nom_start_us.max(prev_voice_end_us);
-        prev_voice_end_us = start_us + dur_us + 25_000;
-        max_timeline_us = max_timeline_us.max(start_us + dur_us);
+        // Absolute timecode invariant: place EVERY voice clip at its EXACT subtitle start_sec (0 ms drift).
+        let start_us = sec_to_us(seg.start_sec);
+
+        let next_anchor_us = if idx + 1 < voice_segs_sorted.len() {
+            sec_to_us(voice_segs_sorted[idx + 1].start_sec)
+        } else {
+            video_us
+        };
+
+        let avail_slot_us = (next_anchor_us - 10_000 - start_us).max(120_000);
+        let (target_dur_us, clip_speed) = if dur_us > avail_slot_us && next_anchor_us > start_us + 130_000 {
+            let needed_spd = (dur_us as f64 / avail_slot_us as f64).min(3.0);
+            let fitted_dur = ((dur_us as f64) / needed_spd).round() as i64;
+            (fitted_dur.max(120_000), (needed_spd * 1000.0).round() / 1000.0)
+        } else {
+            (dur_us, 1.0)
+        };
+
+        max_timeline_us = max_timeline_us.max(start_us + target_dur_us);
 
         let mat_id = next_uuid_upper();
         let spd_id = next_uuid_upper();
@@ -421,7 +434,7 @@ pub fn write_capcut_draft_bundle(
             "curve_speed": null,
             "id": spd_id,
             "mode": 0,
-            "speed": 1.0,
+            "speed": clip_speed,
             "type": "speed"
         }));
         voice_track_segments.push(json!({
@@ -444,8 +457,8 @@ pub fn write_capcut_draft_bundle(
             "render_index": 0,
             "reverse": false,
             "source_timerange": { "duration": dur_us, "start": 0 },
-            "speed": 1.0,
-            "target_timerange": { "duration": dur_us, "start": start_us },
+            "speed": clip_speed,
+            "target_timerange": { "duration": target_dur_us, "start": start_us },
             "template_id": "",
             "track_attribute": 0,
             "track_render_index": 0,
