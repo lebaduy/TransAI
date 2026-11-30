@@ -1036,31 +1036,137 @@ fn compute_slowdown_chunks(
         });
     }
 
-    // Build video chunks: gaps play at 1.0x, overflow slots play at reduced speed
+    // Build video chunks: gaps play at 1.0x, overflow slots ramp smoothly down and back up
     let mut chunks: Vec<VideoChunk> = Vec::new();
     let mut cursor = 0.0_f64;
 
-    for slot in &slots {
+    for (idx, slot) in slots.iter().enumerate() {
         // Gap before this slot (normal speed)
+        let has_gap_before = slot.start > cursor + 0.05;
         if slot.start > cursor + 0.01 {
             chunks.push(VideoChunk {
                 src_start_sec: cursor,
                 src_end_sec: slot.start,
                 speed: 1.0,
-                out_start_sec: 0.0, // computed below
+                out_start_sec: 0.0,
                 out_dur_sec: 0.0,
             });
         }
 
-        // The slot itself
-        let spd = if slot.needs_slow { slot.slow_speed } else { 1.0 };
-        chunks.push(VideoChunk {
-            src_start_sec: slot.start,
-            src_end_sec: slot.end,
-            speed: spd,
-            out_start_sec: 0.0,
-            out_dur_sec: 0.0,
-        });
+        let slot_dur = (slot.end - slot.start).max(0.15);
+        if !slot.needs_slow || slot_dur < 0.50 || slot.slow_speed >= 0.88 {
+            let spd = if slot.needs_slow { slot.slow_speed } else { 1.0 };
+            chunks.push(VideoChunk {
+                src_start_sec: slot.start,
+                src_end_sec: slot.end,
+                speed: spd,
+                out_start_sec: 0.0,
+                out_dur_sec: 0.0,
+            });
+        } else {
+            // Smooth ease-in / hold / ease-out speed curve so slowdown feels natural
+            let prev_slow_spd = if !has_gap_before && idx > 0 && slots[idx - 1].needs_slow {
+                Some(slots[idx - 1].slow_speed)
+            } else {
+                None
+            };
+            let next_slow_spd = if idx + 1 < slots.len()
+                && slots[idx + 1].start <= slot.end + 0.05
+                && slots[idx + 1].needs_slow
+            {
+                Some(slots[idx + 1].slow_speed)
+            } else {
+                None
+            };
+
+            let entry_spd = prev_slow_spd
+                .map(|p| (p + slot.slow_speed) * 0.5)
+                .unwrap_or(1.0);
+            let exit_spd = next_slow_spd
+                .map(|n| (n + slot.slow_speed) * 0.5)
+                .unwrap_or(1.0);
+
+            let ramp_in_src = if (entry_spd - slot.slow_speed).abs() > 0.05 {
+                (slot_dur * 0.22).min(0.40)
+            } else {
+                0.0
+            };
+            let ramp_out_src = if (exit_spd - slot.slow_speed).abs() > 0.05 {
+                (slot_dur * 0.22).min(0.40)
+            } else {
+                0.0
+            };
+            let hold_src = (slot_dur - ramp_in_src - ramp_out_src).max(0.10);
+
+            let lerp = |a: f64, b: f64, t: f64| -> f64 { a + (b - a) * t };
+            let in_s1 = lerp(entry_spd, slot.slow_speed, 0.35);
+            let in_s2 = lerp(entry_spd, slot.slow_speed, 0.75);
+            let out_s1 = lerp(exit_spd, slot.slow_speed, 0.75);
+            let out_s2 = lerp(exit_spd, slot.slow_speed, 0.35);
+
+            let ramp_in_out = if ramp_in_src > 0.0 {
+                (ramp_in_src * 0.5) / in_s1 + (ramp_in_src * 0.5) / in_s2
+            } else {
+                0.0
+            };
+            let ramp_out_out = if ramp_out_src > 0.0 {
+                (ramp_out_src * 0.5) / out_s1 + (ramp_out_src * 0.5) / out_s2
+            } else {
+                0.0
+            };
+
+            let target_out_dur = slot.voice_dur.max(slot_dur);
+            let hold_out_needed = (target_out_dur - ramp_in_out - ramp_out_out).max(hold_src);
+            let hold_spd = (hold_src / hold_out_needed).clamp(min_slow, 0.95);
+
+            let mut cur_t = slot.start;
+            if ramp_in_src > 0.0 {
+                let half = ramp_in_src * 0.5;
+                chunks.push(VideoChunk {
+                    src_start_sec: cur_t,
+                    src_end_sec: cur_t + half,
+                    speed: in_s1,
+                    out_start_sec: 0.0,
+                    out_dur_sec: 0.0,
+                });
+                cur_t += half;
+                chunks.push(VideoChunk {
+                    src_start_sec: cur_t,
+                    src_end_sec: cur_t + half,
+                    speed: in_s2,
+                    out_start_sec: 0.0,
+                    out_dur_sec: 0.0,
+                });
+                cur_t += half;
+            }
+            let hold_end = (slot.end - ramp_out_src).max(cur_t + 0.05);
+            chunks.push(VideoChunk {
+                src_start_sec: cur_t,
+                src_end_sec: hold_end,
+                speed: hold_spd,
+                out_start_sec: 0.0,
+                out_dur_sec: 0.0,
+            });
+            cur_t = hold_end;
+            if ramp_out_src > 0.0 && slot.end > cur_t + 0.02 {
+                let rem = slot.end - cur_t;
+                let half = rem * 0.5;
+                chunks.push(VideoChunk {
+                    src_start_sec: cur_t,
+                    src_end_sec: cur_t + half,
+                    speed: out_s1,
+                    out_start_sec: 0.0,
+                    out_dur_sec: 0.0,
+                });
+                chunks.push(VideoChunk {
+                    src_start_sec: cur_t + half,
+                    src_end_sec: slot.end,
+                    speed: out_s2,
+                    out_start_sec: 0.0,
+                    out_dur_sec: 0.0,
+                });
+            }
+        }
         cursor = slot.end;
     }
 

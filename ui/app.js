@@ -3079,7 +3079,8 @@ function buildOmniConfig() {
     ref_text: document.getElementById("omni-ref-text").value,
     language: document.getElementById("omni-language").value || "vi",
     base_speed: numVal("omni-speed", 1.0),
-    max_speedup: numVal("omni-max-speed", 1.18),
+    max_speedup: numVal("omni-max-speed", 1.30),
+    sync_mode: document.getElementById("omni-sync-mode")?.value || "voice_speedup",
     num_step: parseInt(document.getElementById("omni-num-step").value, 10) || 18,
     batch_size: parseInt(document.getElementById("omni-batch-size").value, 10) || 4,
   };

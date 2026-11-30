@@ -64,6 +64,10 @@ pub struct TranslateConfig {
     pub custom_prompt: String,
 }
 
+fn default_sync_mode() -> String {
+    "voice_speedup".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OmniRenderConfig {
     pub ref_audio_path: String,
@@ -73,6 +77,8 @@ pub struct OmniRenderConfig {
     pub max_speedup: f32,
     pub num_step: u32,
     pub batch_size: usize,
+    #[serde(default = "default_sync_mode")]
+    pub sync_mode: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

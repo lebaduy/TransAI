@@ -287,6 +287,13 @@
               </div>
               <div id="ref-trim-status" class="small-muted">Chưa kiểm tra giọng mẫu.</div>
               <audio id="ref-preview-player" controls style="height:26px; width:100%;"></audio>
+              <label>
+                Chế độ khớp thời gian (2 Option)
+                <select id="omni-sync-mode">
+                  <option value="voice_speedup" selected>1. Tăng tốc giọng (Kéo sớm câu sau + Rubberband mượt)</option>
+                  <option value="video_slowdown">2. Giảm tốc video (Giữ giọng 1.0x, tua chậm video mượt)</option>
+                </select>
+              </label>
               <div class="btn-row">
                 <button id="btn-render-all" class="btn btn-primary" type="button">Đọc Tất Cả</button>
                 <button id="btn-render-missing" class="btn btn-secondary" type="button">Đọc Thiếu</button>
@@ -326,7 +333,7 @@
                   <div class="form-grid three-col">
                     <label>
                       Speedup Max
-                      <input id="omni-max-speed" type="number" step="0.05" min="1.0" max="2.5" value="1.18" />
+                      <input id="omni-max-speed" type="number" step="0.05" min="1.0" max="1.45" value="1.30" />
                     </label>
                     <label>
                       Num Step
@@ -395,9 +402,9 @@
             <!-- Left Tab 5: Video Slowdown Mode -->
             <div id="left-tab-slowdown" class="tab-panel">
               <div class="info-box">
-                <div style="font-weight:600;margin-bottom:4px;">Chế độ Tua Chậm Video (Giữ giọng 1.0x)</div>
+                <div style="font-weight:600;margin-bottom:4px;">Option 2: Tua Chậm Video Mượt (Giữ giọng 1.0x)</div>
                 <div class="small-muted" style="line-height:1.45;">
-                  Thay vì tăng tốc giọng đọc, hệ thống sẽ tự động chia nhỏ và tua chậm video tại các đoạn giọng AI dài hơn phụ đề gốc (tối thiểu 0.40x), giúp giọng lồng tiếng giữ nguyên tốc độ tự nhiên 1.0x khi đẩy sang CapCut.
+                  Chọn Option 2 ở tab <b>3. Giọng AI</b> để đọc giọng tự nhiên 1.0x. Khi đẩy sang CapCut, video sẽ tự động giảm tốc mượt mà (ease-in/ease-out, tối thiểu 0.40x) tại các đoạn vocal dài rồi tăng tốc lại về 1.0x.
                 </div>
               </div>
               <div class="btn-row" style="margin-top:10px;">

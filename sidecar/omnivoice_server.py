@@ -585,6 +585,7 @@ def _schedule_and_postprocess_batch(
     out_dir: str,
     max_speedup: float,
     base_speed: float,
+    sync_mode: str = "voice_speedup",
 ) -> dict[int, dict]:
     """
     Chronological Elastic Continuous Scheduler:
@@ -625,24 +626,52 @@ def _schedule_and_postprocess_batch(
             latest_avail_end[i] = max(s_i + 0.15, s_next - 0.015)
 
     scheduled_plans = []
+    prev_voice_end = 0.0
+    is_slowdown_mode = str(sync_mode or "voice_speedup").strip().lower() == "video_slowdown"
+    eff_max_speed = min(max(1.0, float(max_speedup)), 1.45)
 
     for i, (it, clean_arr, raw_dur) in enumerate(prepared):
         seg_id = int(it["id"])
         s_i = max(0.0, float(it["start"]))
         e_i = max(s_i + 0.15, float(it["end"]))
-        # Absolute timecode invariant: start MUST match subtitle timecode with 0 ms shift.
-        voice_start = s_i
         avail_end = latest_avail_end[i]
-        elastic_window = max(0.15, avail_end - voice_start)
 
-        applied_factor = 1.0
-        if raw_dur > elastic_window and elastic_window > 0.15:
-            needed = raw_dur / elastic_window
-            if needed > 1.015:
-                # Cap at 1.45x to keep speech natural; beyond this, truncate with fadeout
-                applied_factor = min(needed, 1.45)
+        if is_slowdown_mode:
+            # Option 2 (Video Slowdown): keep voice at 1.0x natural speed at exact subtitle start
+            voice_start = s_i
+            pulled_by = 0.0
+            applied_factor = 1.0
+            elastic_window = max(0.15, raw_dur + 0.05)
+        else:
+            # Option 1 (Voice Speedup + Elastic Pull-Forward):
+            # If previous segment left spare time, pull this segment earlier so dialogue flows
+            # continuously and avoids unnecessary speedup/distortion.
+            base_window = max(0.15, avail_end - s_i)
+            prev_end_ref = (
+                prev_voice_end
+                if i > 0
+                else (float(it["prev_voice_end"]) if it.get("prev_voice_end") is not None else 0.0)
+            )
+            pulled_by = 0.0
+            voice_start = s_i
+            if raw_dur > base_window:
+                overflow = raw_dur - base_window
+                earliest_start = max(0.0, prev_end_ref + MIN_BREATH_GAP)
+                spare_before = max(0.0, s_i - earliest_start)
+                pulled_by = min(spare_before, overflow, MAX_EARLY_PULL)
+                voice_start = max(0.0, s_i - pulled_by)
 
-        pulled_by = 0.0
+            elastic_window = max(0.15, avail_end - voice_start)
+            applied_factor = 1.0
+            if raw_dur > elastic_window and elastic_window > 0.15:
+                needed = raw_dur / elastic_window
+                if needed > 1.02:
+                    # Gentle Rubberband speedup capped to prevent vocal distortion
+                    applied_factor = min(needed, eff_max_speed)
+
+            predicted_dur = min(elastic_window, raw_dur / applied_factor)
+            prev_voice_end = voice_start + predicted_dur
+
         scheduled_plans.append((it, clean_arr, raw_dur, voice_start, pulled_by, applied_factor, elastic_window))
 
     def _finish_one(plan_tuple):
@@ -654,19 +683,20 @@ def _schedule_and_postprocess_batch(
 
         arr = clean_arr
         actual_factor = 1.0
-        if factor > 1.03:
+        if not is_slowdown_mode and factor > 1.03:
             arr = _time_stretch_ffmpeg(arr, sr, factor, out_dir, seg_id)
             actual_factor = factor
 
         # If stretched audio STILL exceeds elastic window (capped speedup),
         # truncate with a smooth fadeout so it doesn't clip abruptly.
-        max_samples = int(elastic_win * sr) if elastic_win > 0.15 else arr.size
-        if arr.size > max_samples > 240:
-            fade_len = min(int(0.08 * sr), max_samples // 4)  # 80ms fadeout
-            arr = arr[:max_samples].copy()
-            if fade_len > 0:
-                ramp = 0.5 * (1.0 - np.cos(np.pi * np.linspace(0.0, 1.0, fade_len, dtype=np.float32)))
-                arr[-fade_len:] *= ramp[::-1]
+        if not is_slowdown_mode:
+            max_samples = int(elastic_win * sr) if elastic_win > 0.15 else arr.size
+            if arr.size > max_samples > 240:
+                fade_len = min(int(0.08 * sr), max_samples // 4)  # 80ms fadeout
+                arr = arr[:max_samples].copy()
+                if fade_len > 0:
+                    ramp = 0.5 * (1.0 - np.cos(np.pi * np.linspace(0.0, 1.0, fade_len, dtype=np.float32)))
+                    arr[-fade_len:] *= ramp[::-1]
 
         arr = _normalize_loudness(arr, sr)
         final_dur = len(arr) / float(sr)
@@ -856,7 +886,8 @@ def handle_render_batch(payload: dict) -> dict:
     os.makedirs(out_dir, exist_ok=True)
 
     base_speed = float(payload.get("base_speed", 1.0))
-    max_speedup = float(payload.get("max_speedup", 1.18))
+    max_speedup = float(payload.get("max_speedup", 1.30))
+    sync_mode = str(payload.get("sync_mode", "voice_speedup")).strip().lower()
     num_step = max(16, int(payload.get("num_step", 16)))
     batch_size = max(1, min(4, int(payload.get("batch_size", 4))))
     model_id = payload.get("model_id", "k2-fsa/OmniVoice")
@@ -970,7 +1001,7 @@ def handle_render_batch(payload: dict) -> dict:
 
     emit_progress(88, 100, "Đang lập lịch kéo nối giọng liên tục & chuẩn hóa Rubberband...")
     results_by_id = _schedule_and_postprocess_batch(
-        raw_results, sr, out_dir, max_speedup, base_speed
+        raw_results, sr, out_dir, max_speedup, base_speed, sync_mode=sync_mode
     )
 
     ordered_results = [results_by_id[seg["id"]] for seg in valid_items if seg["id"] in results_by_id]
@@ -987,7 +1018,8 @@ def handle_render_single(payload: dict) -> dict:
         "language": payload.get("language", "vi"),
         "out_dir": payload["out_dir"],
         "base_speed": payload.get("base_speed", 1.0),
-        "max_speedup": payload.get("max_speedup", 1.18),
+        "max_speedup": payload.get("max_speedup", 1.30),
+        "sync_mode": payload.get("sync_mode", "voice_speedup"),
         "num_step": max(18, int(payload.get("num_step", 18))),
         "batch_size": 1,
         "model_id": payload.get("model_id", "k2-fsa/OmniVoice"),

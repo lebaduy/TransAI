@@ -139,11 +139,21 @@ fn round3(v: f64) -> f64 {
 }
 
 pub fn compute_elastic_voice_starts(ordered_active: &[(&SrtSegment, f64)]) -> Vec<f64> {
-    // Absolute timecode invariant: every voice clip MUST start at its exact subtitle start_sec (0 ms drift).
-    ordered_active
-        .iter()
-        .map(|(seg, _)| round3(seg.start_sec.max(0.0)))
-        .collect()
+    // Preserve valid elastic pull-forward voice_start_sec computed by OmniVoice (when <= seg.start_sec),
+    // clamped so it never overlaps the previous active clip. Otherwise align to exact seg.start_sec.
+    let mut out = Vec::with_capacity(ordered_active.len());
+    let mut prev_end = 0.0_f64;
+    for (seg, dur) in ordered_active {
+        let base_start = seg.start_sec.max(0.0);
+        let chosen = match seg.voice_start_sec {
+            Some(vs) if vs < base_start - 0.005 => vs.max(prev_end + 0.015).min(base_start),
+            _ => base_start,
+        };
+        let rounded = round3(chosen);
+        out.push(rounded);
+        prev_end = rounded + dur.max(0.05);
+    }
+    out
 }
 
 pub fn assign_elastic_voice_starts(segments: &mut [SrtSegment]) {
