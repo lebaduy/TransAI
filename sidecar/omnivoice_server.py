@@ -876,6 +876,56 @@ def _pack_length_similar_batches(sorted_items: list[dict], max_batch_size: int) 
     return batches
 
 
+def _generate_edge_tts_batch(
+    items: list[dict],
+    voice: str,
+    base_speed: float,
+    out_dir: str,
+) -> tuple[list[tuple[dict, np.ndarray]], int]:
+    import asyncio
+    import edge_tts
+
+    sr = TARGET_SR
+    pct = int(round((float(base_speed) - 1.0) * 100.0))
+    rate_str = f"{pct:+d}%"
+    voice_name = (voice or "vi-VN-NamMinhNeural").strip() or "vi-VN-NamMinhNeural"
+
+    async def _synth_one(it: dict) -> tuple[dict, np.ndarray]:
+        seg_id = int(it["id"])
+        tmp_mp3 = os.path.join(out_dir, f"_edge_tmp_{seg_id:04d}.mp3")
+        try:
+            comm = edge_tts.Communicate(it["clean_text"], voice_name, rate=rate_str)
+            await comm.save(tmp_mp3)
+            arr, _ = librosa.load(tmp_mp3, sr=sr, mono=True)
+            return it, np.asarray(arr, dtype=np.float32)
+        finally:
+            if os.path.exists(tmp_mp3):
+                try:
+                    os.remove(tmp_mp3)
+                except OSError:
+                    pass
+
+    async def _run_all() -> list[tuple[dict, np.ndarray]]:
+        sem = asyncio.Semaphore(6)
+        total = len(items)
+        done = 0
+
+        async def _guarded(it: dict):
+            nonlocal done
+            async with sem:
+                res = await _synth_one(it)
+            done += 1
+            if done == total or done % 5 == 0:
+                pct_prog = 15 + int((done / max(1, total)) * 70)
+                emit_progress(pct_prog, 100, f"Edge-TTS ({voice_name}): {done}/{total} câu...")
+            return res
+
+        return await asyncio.gather(*[_guarded(it) for it in items])
+
+    raw_results = asyncio.run(_run_all())
+    return raw_results, sr
+
+
 def handle_render_batch(payload: dict) -> dict:
     t_start = time.time()
     ref_audio_path = payload["ref_audio_path"]
@@ -888,6 +938,8 @@ def handle_render_batch(payload: dict) -> dict:
     base_speed = float(payload.get("base_speed", 1.0))
     max_speedup = float(payload.get("max_speedup", 1.30))
     sync_mode = str(payload.get("sync_mode", "voice_speedup")).strip().lower()
+    tts_engine = str(payload.get("tts_engine", "omnivoice")).strip().lower()
+    edge_voice = str(payload.get("edge_voice", "vi-VN-NamMinhNeural")).strip()
     num_step = max(16, int(payload.get("num_step", 16)))
     batch_size = max(1, min(4, int(payload.get("batch_size", 4))))
     model_id = payload.get("model_id", "k2-fsa/OmniVoice")
@@ -920,12 +972,16 @@ def handle_render_batch(payload: dict) -> dict:
     if not valid_items:
         return {"ok": True, "results": [], "elapsed_sec": 0.0}
 
-    sorted_items = sorted(valid_items, key=lambda x: len(x["clean_text"]), reverse=True)
-    batches = _pack_length_similar_batches(sorted_items, batch_size)
-    total = len(sorted_items)
+    total = len(valid_items)
+    if tts_engine == "edge_tts":
+        emit_progress(10, 100, f"Đang đọc dự phòng bằng Edge-TTS ({edge_voice})...")
+        raw_results, sr = _generate_edge_tts_batch(valid_items, edge_voice, base_speed, out_dir)
+    else:
+        sorted_items = sorted(valid_items, key=lambda x: len(x["clean_text"]), reverse=True)
+        batches = _pack_length_similar_batches(sorted_items, batch_size)
 
-    with _model_lock:
-        emit_progress(10, 100, "Đang nạp OmniVoice FP16 & mã hóa giọng mẫu...")
+        with _model_lock:
+            emit_progress(10, 100, "Đang nạp OmniVoice FP16 & mã hóa giọng mẫu...")
         model = ensure_model_loaded_locked(model_id)
         vc_prompt = get_voice_clone_prompt_locked(model, ref_audio_path, ref_text)
         sr = int(getattr(model, "sampling_rate", TARGET_SR) or TARGET_SR)
@@ -1020,6 +1076,8 @@ def handle_render_single(payload: dict) -> dict:
         "base_speed": payload.get("base_speed", 1.0),
         "max_speedup": payload.get("max_speedup", 1.30),
         "sync_mode": payload.get("sync_mode", "voice_speedup"),
+        "tts_engine": payload.get("tts_engine", "omnivoice"),
+        "edge_voice": payload.get("edge_voice", "vi-VN-NamMinhNeural"),
         "num_step": max(18, int(payload.get("num_step", 18))),
         "batch_size": 1,
         "model_id": payload.get("model_id", "k2-fsa/OmniVoice"),

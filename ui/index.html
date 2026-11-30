@@ -288,6 +288,14 @@
               <div id="ref-trim-status" class="small-muted">Chưa kiểm tra giọng mẫu.</div>
               <audio id="ref-preview-player" controls style="height:26px; width:100%;"></audio>
               <label>
+                Model đọc (Chính / Dự phòng)
+                <select id="omni-tts-engine">
+                  <option value="omnivoice" selected>OmniVoice (Clone giọng mẫu)</option>
+                  <option value="edge_tts_male">Dự phòng: Edge-TTS Nam (NamMinh - Rõ chữ 100%)</option>
+                  <option value="edge_tts_female">Dự phòng: Edge-TTS Nữ (HoaiMy - Rõ chữ 100%)</option>
+                </select>
+              </label>
+              <label>
                 Chế độ khớp thời gian (2 Option)
                 <select id="omni-sync-mode">
                   <option value="voice_speedup" selected>1. Tăng tốc giọng (Kéo sớm câu sau + Rubberband mượt)</option>
