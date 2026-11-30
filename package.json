@@ -1,8 +1,8 @@
 {
-  "name": "ai-dubbing-studio",
+  "name": "ckh-studio",
   "version": "0.1.0",
   "private": true,
-  "description": "AI Dubbing & Mini Video Editor (Rust/Tauri + OmniVoice FP16 Python Sidecar)",
+  "description": "CKH Studio - AI Dubbing & Mini Video Editor (Rust/Tauri + OmniVoice FP16 Python Sidecar)",
   "scripts": {
     "tauri": "tauri",
     "dev": "tauri dev",

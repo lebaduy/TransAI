@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "AI Dubbing Studio",
+  "productName": "CKH Studio",
   "version": "0.1.0",
-  "identifier": "com.aidubbing.studio",
+  "identifier": "com.ckh.studio",
   "build": {
     "frontendDist": "../ui"
   },
@@ -10,7 +10,7 @@
     "withGlobalTauri": true,
     "windows": [
       {
-        "title": "AI Dubbing Studio",
+        "title": "CKH Studio",
         "width": 1440,
         "height": 900,
         "minWidth": 1180,
