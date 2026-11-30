@@ -3072,10 +3072,8 @@ document.getElementById("btn-trim-ref").addEventListener("click", async () => {
 });
 
 function buildOmniConfig() {
-  const engineSel = document.getElementById("omni-tts-engine")?.value || "omnivoice";
-  const isEdge = engineSel.startsWith("edge_tts");
-  const refPath = state.refCleanPath || document.getElementById("ref-audio-path").value || "";
-  if (!isEdge && !refPath) throw new Error("Vui lòng chọn & cắt file giọng mẫu trước!");
+  const refPath = state.refCleanPath || document.getElementById("ref-audio-path").value;
+  if (!refPath) throw new Error("Vui lòng chọn & cắt file giọng mẫu trước!");
   return {
     ref_audio_path: refPath,
     ref_text: document.getElementById("omni-ref-text").value,
@@ -3083,8 +3081,6 @@ function buildOmniConfig() {
     base_speed: numVal("omni-speed", 1.0),
     max_speedup: numVal("omni-max-speed", 1.30),
     sync_mode: document.getElementById("omni-sync-mode")?.value || "voice_speedup",
-    tts_engine: isEdge ? "edge_tts" : "omnivoice",
-    edge_voice: engineSel === "edge_tts_female" ? "vi-VN-HoaiMyNeural" : "vi-VN-NamMinhNeural",
     num_step: parseInt(document.getElementById("omni-num-step").value, 10) || 18,
     batch_size: parseInt(document.getElementById("omni-batch-size").value, 10) || 4,
   };
