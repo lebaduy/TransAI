@@ -644,17 +644,17 @@
 
           <!-- Right Tab 2: Subtitle Typography & Background Banner -->
           <div id="right-tab-style" class="tab-panel active">
-            <label class="checkbox-inline">
+            <label class="checkbox-inline" style="margin:0;">
               <input id="hardsub-enabled" type="checkbox" checked />
-              Gắn phụ đề cứng vào video MP4
+              Gắn phụ đề cứng MP4
             </label>
             <div class="inspector-section">
-              <div class="inspector-sec-title">Kiểu chữ phụ đề</div>
-              <div class="form-grid">
+              <div class="inspector-sec-title">Kiểu chữ</div>
+              <div class="compact-row-2">
                 <label>
-                  Phông chữ
+                  Phông
                   <select id="sub-font">
-                    <option value="Segoe UI" selected>Segoe UI (Hiện đại)</option>
+                    <option value="Segoe UI" selected>Segoe UI</option>
                     <option value="Arial">Arial</option>
                     <option value="Tahoma">Tahoma</option>
                     <option value="Verdana">Verdana</option>
@@ -663,65 +663,66 @@
                   </select>
                 </label>
                 <div class="color-pair-wrap">
-                  <label>Màu chữ<input id="sub-text-color" type="color" value="#ffffff" /></label>
-                  <label>Màu viền<input id="sub-outline-color" type="color" value="#000000" /></label>
+                  <label>Chữ<input id="sub-text-color" type="color" value="#ffffff" /></label>
+                  <label>Viền<input id="sub-outline-color" type="color" value="#000000" /></label>
                 </div>
               </div>
-              <div class="form-grid align-center-row">
+              <div class="compact-row-2 align-center-row">
                 <label>
-                  Cỡ chữ (<span id="sub-size-val">44</span>px)
+                  Cỡ (<span id="sub-size-val">44</span>)
                   <input id="sub-size" type="range" min="22" max="84" value="44" />
                 </label>
-                <label class="checkbox-inline" style="margin-top: 12px;">
+                <label class="checkbox-inline" style="margin-top: 10px;">
                   <input id="sub-bold" type="checkbox" checked />
-                  In Đậm
+                  In đậm
                 </label>
               </div>
-              <div class="form-grid">
-                <label>Vị trí X (<span id="sub-pos-x-val">50</span>%)<input id="sub-pos-x" type="range" min="5" max="95" value="50" /></label>
-                <label>Vị trí Y (<span id="sub-pos-y-val">88</span>%)<input id="sub-pos-y" type="range" min="10" max="95" value="88" /></label>
+              <div class="compact-row-2">
+                <label>X (<span id="sub-pos-x-val">50</span>%)<input id="sub-pos-x" type="range" min="5" max="95" value="50" /></label>
+                <label>Y (<span id="sub-pos-y-val">88</span>%)<input id="sub-pos-y" type="range" min="10" max="95" value="88" /></label>
               </div>
             </div>
 
             <div class="inspector-section">
               <div class="inspector-sec-title">
-                <span>Nền che Sub gốc</span>
+                <span>Nền che Sub</span>
                 <button id="btn-center-text-banner" class="btn btn-mini" type="button">Khớp tâm</button>
               </div>
-              <label>
-                Kiểu nền
-                <select id="sub-bg-mode">
-                  <option value="band" selected>Dải đen che sub gốc</option>
-                  <option value="image">Ảnh Banner PNG/WebP</option>
-                  <option value="box">Hộp đen bo góc</option>
-                  <option value="blur">Làm mờ vùng sub gốc</option>
-                  <option value="none">Không nền</option>
-                </select>
-              </label>
-              <div id="banner-image-controls" class="sub-box-panel hidden">
+              <div class="compact-row-2">
                 <label>
-                  Ảnh Banner PNG / WebP / JPG
-                  <div class="file-picker-row">
-                    <input id="sub-banner-path" type="text" placeholder="Chọn ảnh banner..." readonly />
-                    <button id="btn-pick-sub-banner" class="btn btn-primary btn-mini" type="button">Nhập ảnh</button>
-                    <button id="btn-clear-sub-banner" class="btn btn-secondary btn-mini" type="button">✕</button>
-                  </div>
+                  Kiểu nền
+                  <select id="sub-bg-mode">
+                    <option value="band" selected>Dải đen</option>
+                    <option value="image">Ảnh Banner</option>
+                    <option value="box">Hộp bo góc</option>
+                    <option value="blur">Làm mờ</option>
+                    <option value="none">Không nền</option>
+                  </select>
                 </label>
-                <label>Chiều rộng (<span id="sub-banner-scale-val">76</span>%)<input id="sub-banner-scale" type="range" min="25" max="100" step="1" value="76" /></label>
-                <div class="form-grid">
-                  <label>Ảnh Nền X (<span id="sub-banner-x-val">50</span>%)<input id="sub-banner-x" type="range" min="0" max="100" value="50" /></label>
-                  <label>Ảnh Nền Y (<span id="sub-banner-y-val">88</span>%)<input id="sub-banner-y" type="range" min="5" max="96" value="88" /></label>
+                <label>Opacity (<span id="sub-bg-opacity-val">92</span>%)<input id="sub-bg-opacity" type="range" min="0" max="1" step="0.04" value="0.92" /></label>
+              </div>
+              <div id="banner-image-controls" class="sub-box-panel hidden">
+                <div class="file-picker-row">
+                  <input id="sub-banner-path" type="text" placeholder="Ảnh banner..." readonly />
+                  <button id="btn-pick-sub-banner" class="btn btn-primary btn-mini" type="button">Ảnh</button>
+                  <button id="btn-clear-sub-banner" class="btn btn-secondary btn-mini" type="button">✕</button>
+                </div>
+                <label>Rộng (<span id="sub-banner-scale-val">76</span>%)<input id="sub-banner-scale" type="range" min="25" max="100" step="1" value="76" /></label>
+                <div class="compact-row-2">
+                  <label>X (<span id="sub-banner-x-val">50</span>%)<input id="sub-banner-x" type="range" min="0" max="100" value="50" /></label>
+                  <label>Y (<span id="sub-banner-y-val">88</span>%)<input id="sub-banner-y" type="range" min="5" max="96" value="88" /></label>
                 </div>
               </div>
               <div id="band-size-controls" class="sub-box-panel">
-                <div class="form-grid">
-                  <label>Rộng min (<span id="sub-mask-w-val">68</span>%)<input id="sub-mask-w" type="range" min="20" max="98" value="68" /></label>
+                <div class="compact-row-2">
+                  <label>Rộng (<span id="sub-mask-w-val">68</span>%)<input id="sub-mask-w" type="range" min="20" max="98" value="68" /></label>
                   <label>Cao (<span id="sub-mask-h-val">7.8</span>%)<input id="sub-mask-h" type="range" min="4" max="30" step="0.5" value="7.8" /></label>
                 </div>
               </div>
-              <label>Opacity nền (<span id="sub-bg-opacity-val">92</span>%)<input id="sub-bg-opacity" type="range" min="0" max="1" step="0.04" value="0.92" /></label>
-              <label class="checkbox-inline"><input id="sub-mask-always" type="checkbox" />Hiện nền liên tục</label>
-              <label class="checkbox-inline"><input id="sub-blur-under" type="checkbox" />Làm mờ chữ gốc bên dưới</label>
+              <div class="compact-row-2">
+                <label class="checkbox-inline"><input id="sub-mask-always" type="checkbox" />Hiện liên tục</label>
+                <label class="checkbox-inline"><input id="sub-blur-under" type="checkbox" />Mờ chữ gốc</label>
+              </div>
             </div>
           </div>
 
