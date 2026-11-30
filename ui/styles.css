@@ -2074,15 +2074,29 @@ input[type="range"]::-webkit-slider-thumb:hover {
   border-color: rgba(74, 222, 128, 0.32);
 }
 
-/* Compact 2-col / 3-col form grids */
+/* Compact 2-col / 3-col form grids — pixel-aligned */
 .compact-row-3 {
   display: grid;
   grid-template-columns: 1fr 1fr auto;
-  gap: 6px;
+  gap: 8px;
   align-items: end;
 }
 .compact-row-2 {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+}
+.compact-row-2 > *,
+.form-grid > * {
+  min-width: 0;
+}
+.compact-row-2 input:not([type="checkbox"]):not([type="range"]),
+.compact-row-2 select,
+.form-grid input:not([type="checkbox"]):not([type="range"]),
+.form-grid select {
+  width: 100%;
+  min-width: 0;
+}
+label > span {
+  white-space: nowrap;
 }

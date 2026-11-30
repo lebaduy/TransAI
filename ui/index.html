@@ -219,9 +219,9 @@
             <!-- Left Tab 2: Dịch -->
             <div id="left-tab-translate" class="tab-panel">
               <div class="glass-card" style="padding:10px;display:flex;flex-direction:column;gap:8px;">
-                <div class="compact-row-3">
+                <div class="compact-row-2">
                   <label>
-                    Model
+                    <span>Model</span>
                     <input id="tr-model" type="text" list="tr-model-list" value="gemini-2.5-flash" />
                     <datalist id="tr-model-list">
                       <option value="gemini-2.5-flash"></option>
@@ -231,8 +231,8 @@
                     </datalist>
                   </label>
                   <label>
-                    Nguồn → Đích
-                    <div class="compact-row-2" style="gap:4px;">
+                    <span>Nguồn → Đích</span>
+                    <div class="compact-row-2" style="gap:6px;">
                       <select id="tr-src-lang">
                         <option value="auto" selected>Auto</option>
                         <option value="zh">ZH</option>
@@ -245,11 +245,10 @@
                       </select>
                     </div>
                   </label>
-                  <button id="btn-translate-all" class="btn btn-primary" type="button">Dịch</button>
                 </div>
                 <div class="compact-row-2">
                   <label>
-                    AI Dịch
+                    <span>AI Dịch</span>
                     <select id="tr-provider">
                       <option value="gemini" selected>Gemini API</option>
                       <option value="openai">OpenAI / Groq</option>
@@ -258,16 +257,17 @@
                     </select>
                   </label>
                   <label>
-                    Câu/lô
+                    <span>Câu/lô</span>
                     <input id="tr-batch-size" type="number" value="65" min="5" max="100" />
                   </label>
                 </div>
                 <div style="display:flex;gap:6px;align-items:end;">
-                  <label style="flex:1;">
-                    API Key
+                  <label style="flex:1;min-width:0;">
+                    <span>API Key</span>
                     <input id="tr-api-key" type="password" placeholder="Nhập API Key..." />
                   </label>
                   <button id="btn-save-tr-prefs" class="btn btn-secondary" type="button">Lưu</button>
+                  <button id="btn-translate-all" class="btn btn-primary" type="button">Dịch</button>
                 </div>
               </div>
               <details class="compact-details">
@@ -669,7 +669,7 @@
               </div>
               <div class="compact-row-2 align-center-row">
                 <label>
-                  Cỡ (<span id="sub-size-val">44</span>)
+                  <span>Cỡ (<span id="sub-size-val">44</span>)</span>
                   <input id="sub-size" type="range" min="22" max="84" value="44" />
                 </label>
                 <label class="checkbox-inline" style="margin-top: 10px;">
@@ -678,8 +678,8 @@
                 </label>
               </div>
               <div class="compact-row-2">
-                <label>X (<span id="sub-pos-x-val">50</span>%)<input id="sub-pos-x" type="range" min="5" max="95" value="50" /></label>
-                <label>Y (<span id="sub-pos-y-val">88</span>%)<input id="sub-pos-y" type="range" min="10" max="95" value="88" /></label>
+                <label><span>X (<span id="sub-pos-x-val">50</span>%)</span><input id="sub-pos-x" type="range" min="5" max="95" value="50" /></label>
+                <label><span>Y (<span id="sub-pos-y-val">88</span>%)</span><input id="sub-pos-y" type="range" min="10" max="95" value="88" /></label>
               </div>
             </div>
 
@@ -690,7 +690,7 @@
               </div>
               <div class="compact-row-2">
                 <label>
-                  Kiểu nền
+                  <span>Kiểu nền</span>
                   <select id="sub-bg-mode">
                     <option value="band" selected>Dải đen</option>
                     <option value="image">Ảnh Banner</option>
@@ -699,7 +699,7 @@
                     <option value="none">Không nền</option>
                   </select>
                 </label>
-                <label>Opacity (<span id="sub-bg-opacity-val">92</span>%)<input id="sub-bg-opacity" type="range" min="0" max="1" step="0.04" value="0.92" /></label>
+                <label><span>Opacity (<span id="sub-bg-opacity-val">92</span>%)</span><input id="sub-bg-opacity" type="range" min="0" max="1" step="0.04" value="0.92" /></label>
               </div>
               <div id="banner-image-controls" class="sub-box-panel hidden">
                 <div class="file-picker-row">
@@ -707,16 +707,16 @@
                   <button id="btn-pick-sub-banner" class="btn btn-primary btn-mini" type="button">Ảnh</button>
                   <button id="btn-clear-sub-banner" class="btn btn-secondary btn-mini" type="button">✕</button>
                 </div>
-                <label>Rộng (<span id="sub-banner-scale-val">76</span>%)<input id="sub-banner-scale" type="range" min="25" max="100" step="1" value="76" /></label>
+                <label><span>Rộng (<span id="sub-banner-scale-val">76</span>%)</span><input id="sub-banner-scale" type="range" min="25" max="100" step="1" value="76" /></label>
                 <div class="compact-row-2">
-                  <label>X (<span id="sub-banner-x-val">50</span>%)<input id="sub-banner-x" type="range" min="0" max="100" value="50" /></label>
-                  <label>Y (<span id="sub-banner-y-val">88</span>%)<input id="sub-banner-y" type="range" min="5" max="96" value="88" /></label>
+                  <label><span>X (<span id="sub-banner-x-val">50</span>%)</span><input id="sub-banner-x" type="range" min="0" max="100" value="50" /></label>
+                  <label><span>Y (<span id="sub-banner-y-val">88</span>%)</span><input id="sub-banner-y" type="range" min="5" max="96" value="88" /></label>
                 </div>
               </div>
               <div id="band-size-controls" class="sub-box-panel">
                 <div class="compact-row-2">
-                  <label>Rộng (<span id="sub-mask-w-val">68</span>%)<input id="sub-mask-w" type="range" min="20" max="98" value="68" /></label>
-                  <label>Cao (<span id="sub-mask-h-val">7.8</span>%)<input id="sub-mask-h" type="range" min="4" max="30" step="0.5" value="7.8" /></label>
+                  <label><span>Rộng (<span id="sub-mask-w-val">68</span>%)</span><input id="sub-mask-w" type="range" min="20" max="98" value="68" /></label>
+                  <label><span>Cao (<span id="sub-mask-h-val">7.8</span>%)</span><input id="sub-mask-h" type="range" min="4" max="30" step="0.5" value="7.8" /></label>
                 </div>
               </div>
               <div class="compact-row-2">
