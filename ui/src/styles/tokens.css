@@ -1,46 +1,51 @@
 :root {
-  /* OpenCut Neutral Dark + Sky Blue Minimalist Tokens */
-  --bg-app:         #0d0d0d;
-  --bg-panel:       #1a1a1a;
-  --bg-elevated:    #222222;
-  --bg-input:       #141414;
-  --bg-hover:       #292929;
-  --border:         #2e2e2e;
-  --border-strong:  #3c3c3c;
+  /* Figma Dark Liquid Glass + Amber/Indigo Tokens */
+  --bg-app:         #09090c;
+  --bg-panel:       rgba(17, 17, 21, 0.74);
+  --bg-elevated:    rgba(26, 26, 32, 0.80);
+  --bg-input:       rgba(11, 11, 15, 0.86);
+  --bg-hover:       rgba(255, 255, 255, 0.06);
+  --border:         rgba(255, 255, 255, 0.085);
+  --border-strong:  rgba(255, 255, 255, 0.16);
+  --glass-sheen:    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --glass-blur:     blur(18px) saturate(145%);
 
-  --text-primary:   #ededed;
-  --text-secondary: #a8a8a8;
-  --text-muted:     #737373;
+  --text-primary:   #f4f4f6;
+  --text-secondary: #a1a1aa;
+  --text-muted:     #6b6b76;
 
-  --accent:         #149ceb;
-  --accent-hover:   #2aa9f2;
-  --accent-soft:    rgba(20, 156, 235, 0.16);
-  --cap-teal:       #149ceb;
-  --cap-teal-soft:  rgba(20, 156, 235, 0.16);
-  --danger:         #e5484d;
-  --success:        #30a46c;
+  --accent:         #ffffff;
+  --accent-hover:   #e4e4e7;
+  --accent-soft:    rgba(255, 255, 255, 0.10);
+  --indigo-glow:    #6366f1;
+  --amber-accent:   #f59e0b;
+  --sub-yellow:     #facc15;
+  --cap-teal:       #4ade80;
+  --cap-teal-soft:  rgba(74, 222, 128, 0.14);
+  --danger:         #ef4444;
+  --success:        #4ade80;
 
-  /* Track / Segment Colors (OpenCut Harmonic Palette) */
-  --seg-main:       #162d3d;
-  --seg-main-edge:  #149ceb;
-  --seg-video:      #1d2938;
-  --seg-video-edge: #5b9bd5;
-  --seg-sub:        #2d2438;
-  --seg-sub-edge:   #8e6bbf;
-  --seg-text:       #2c243a;
-  --seg-text-edge:  #a78bfa;
-  --seg-sticker:    #2f212b;
-  --seg-sticker-edge:#d17da8;
-  --seg-effect:     #1f2836;
-  --seg-effect-edge:#5ca4eb;
-  --seg-filter:     #232136;
-  --seg-filter-edge:#8b7ec8;
-  --seg-adjust:     #1c2a2e;
-  --seg-adjust-edge:#4db6ac;
-  --seg-voice:      #182d25;
-  --seg-voice-edge: #30a46c;
-  --seg-audio:      #1a2633;
-  --seg-audio-edge: #5294cf;
+  /* Track / Segment Colors (Figma Exact Palette) */
+  --seg-main:       #1d1d24;
+  --seg-main-edge:  #3a3a45;
+  --seg-video:      #1d1d24;
+  --seg-video-edge: #3a3a45;
+  --seg-sub:        #3b2a19;
+  --seg-sub-edge:   #d97706;
+  --seg-text:       #3b2a19;
+  --seg-text-edge:  #f59e0b;
+  --seg-sticker:    #2b2135;
+  --seg-sticker-edge:#a855f7;
+  --seg-effect:     #1c2536;
+  --seg-effect-edge:#60a5fa;
+  --seg-filter:     #222036;
+  --seg-filter-edge:#818cf8;
+  --seg-adjust:     #1a292b;
+  --seg-adjust-edge:#2dd4bf;
+  --seg-voice:      #152822;
+  --seg-voice-edge: #4ade80;
+  --seg-audio:      #152822;
+  --seg-audio-edge: #4ade80;
 
   /* Legacy alias bridges */
   --bg:       var(--bg-app);
@@ -49,19 +54,19 @@
   --panel-3:  var(--bg-input);
   --text:     var(--text-primary);
   --muted:    var(--text-secondary);
-  --primary:  var(--accent);
-  --primary-2:var(--accent-hover);
+  --primary:  var(--indigo-glow);
+  --primary-2:#818cf8;
   --cyan-soft:var(--accent-soft);
   --green:    var(--success);
-  --amber:    var(--accent);
+  --amber:    var(--amber-accent);
   --red:      var(--danger);
 
-  --radius-sm: 6px;
-  --radius-md: 8px;
-  --radius-lg: 12px;
+  --radius-sm: 7px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
   --radius:    var(--radius-md);
   --font-ui:   "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", "Consolas", monospace;
-  --shadow-float: 0 14px 40px rgba(0, 0, 0, 0.72);
-  --ease:      cubic-bezier(.2, .8, .2, 1);
+  --shadow-float: 0 18px 48px rgba(0, 0, 0, 0.78);
+  --ease:      cubic-bezier(.22, 1, .36, 1);
 }
