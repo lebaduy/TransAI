@@ -1744,14 +1744,9 @@ body,
 
 .topbar,
 .dock-leaf-panel,
-.left-dock,
-.preview-monitor,
-.right-inspector,
-.subtitle-table-panel,
-.layered-timeline-panel,
 .card,
 .modal-card {
-  background: linear-gradient(155deg, rgba(255, 255, 255, 0.085) 0%, rgba(18, 18, 25, 0.56) 45%, rgba(10, 10, 15, 0.68) 100%);
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.08) 0%, rgba(18, 18, 25, 0.56) 45%, rgba(10, 10, 15, 0.68) 100%);
   backdrop-filter: blur(24px) saturate(180%);
   -webkit-backdrop-filter: blur(24px) saturate(180%);
   box-shadow:
@@ -1759,6 +1754,23 @@ body,
     inset 1px 0 0 rgba(255, 255, 255, 0.06),
     0 10px 32px rgba(0, 0, 0, 0.52);
   border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+/* Prevent double-stacked glass/lighting inside dock-leaf-panel */
+.left-dock,
+.preview-monitor,
+.right-inspector,
+.subtitle-table-panel,
+.layered-timeline-panel,
+.dock-leaf-header {
+  background: transparent !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  box-shadow: none !important;
+  border: none !important;
+}
+.dock-leaf-header {
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08) !important;
 }
 
 .topbar {
