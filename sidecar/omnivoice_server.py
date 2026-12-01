@@ -628,7 +628,7 @@ def _schedule_and_postprocess_batch(
     scheduled_plans = []
     prev_voice_end = 0.0
     is_slowdown_mode = str(sync_mode or "voice_speedup").strip().lower() == "video_slowdown"
-    eff_max_speed = min(max(1.0, float(max_speedup)), 1.45)
+    eff_max_speed = min(max(1.0, float(max_speedup)), 2.20)
 
     for i, (it, clean_arr, raw_dur) in enumerate(prepared):
         seg_id = int(it["id"])
@@ -666,8 +666,8 @@ def _schedule_and_postprocess_batch(
             if raw_dur > elastic_window and elastic_window > 0.15:
                 needed = raw_dur / elastic_window
                 if needed > 1.02:
-                    # Gentle Rubberband speedup capped to prevent vocal distortion
-                    applied_factor = min(needed, eff_max_speed)
+                    # Multi-pass Rubberband speedup; never drop or truncate words
+                    applied_factor = min(needed, max(eff_max_speed, 2.00))
 
             predicted_dur = min(elastic_window, raw_dur / applied_factor)
             prev_voice_end = voice_start + predicted_dur
@@ -686,17 +686,6 @@ def _schedule_and_postprocess_batch(
         if not is_slowdown_mode and factor > 1.03:
             arr = _time_stretch_ffmpeg(arr, sr, factor, out_dir, seg_id)
             actual_factor = factor
-
-        # If stretched audio STILL exceeds elastic window (capped speedup),
-        # truncate with a smooth fadeout so it doesn't clip abruptly.
-        if not is_slowdown_mode:
-            max_samples = int(elastic_win * sr) if elastic_win > 0.15 else arr.size
-            if arr.size > max_samples > 240:
-                fade_len = min(int(0.08 * sr), max_samples // 4)  # 80ms fadeout
-                arr = arr[:max_samples].copy()
-                if fade_len > 0:
-                    ramp = 0.5 * (1.0 - np.cos(np.pi * np.linspace(0.0, 1.0, fade_len, dtype=np.float32)))
-                    arr[-fade_len:] *= ramp[::-1]
 
         arr = _normalize_loudness(arr, sr)
         final_dur = len(arr) / float(sr)
