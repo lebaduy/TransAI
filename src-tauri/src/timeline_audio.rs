@@ -242,9 +242,19 @@ pub fn assemble_timeline_wav(
 
     let total_loaded = loaded.len();
     for idx in 0..total_loaded {
-        let start_idx = (loaded[idx].seg.start_sec.max(0.0) * TARGET_SAMPLE_RATE as f64).round() as usize;
+        let cur_start = loaded[idx]
+            .seg
+            .voice_start_sec
+            .unwrap_or(loaded[idx].seg.start_sec)
+            .max(0.0);
+        let start_idx = (cur_start * TARGET_SAMPLE_RATE as f64).round() as usize;
         let max_len = if idx + 1 < total_loaded {
-            let next_idx = (loaded[idx + 1].seg.start_sec.max(0.0) * TARGET_SAMPLE_RATE as f64).round() as usize;
+            let nxt_start = loaded[idx + 1]
+                .seg
+                .voice_start_sec
+                .unwrap_or(loaded[idx + 1].seg.start_sec)
+                .max(0.0);
+            let next_idx = (nxt_start * TARGET_SAMPLE_RATE as f64).round() as usize;
             next_idx.saturating_sub(start_idx + gap_samples).max(240)
         } else {
             loaded[idx].samples.len()
