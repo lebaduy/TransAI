@@ -615,11 +615,12 @@ def _prepare_clean_speech_array(raw_arr: np.ndarray, sr: int) -> tuple[np.ndarra
         neginf=0.0,
     )
     if arr.size >= 480:
-        # Trim leading/trailing silence right to the first and last voiced sample (0ms dead air)
+        # Trim leading silence right to first voiced sample (0ms dead air),
+        # keep 25ms tail release so final consonants/tones are never clipped.
         # Do NOT cut internal pauses so quiet 1-syllable words are never clipped.
-        _, idx = librosa.effects.trim(arr, top_db=50)
+        _, idx = librosa.effects.trim(arr, top_db=52)
         start_i = max(0, int(idx[0]))
-        end_i = min(arr.size, int(idx[1]))
+        end_i = min(arr.size, int(idx[1]) + int(0.025 * sr))
         if end_i - start_i >= 240:
             arr = arr[start_i:end_i]
     if arr.size < 240:
@@ -1027,32 +1028,57 @@ def handle_render_batch(payload: dict) -> dict:
         vc_prompt = get_voice_clone_prompt_locked(model, ref_audio_path, ref_text)
         sr = int(getattr(model, "sampling_rate", TARGET_SR) or TARGET_SR)
 
-        eff_max_speed = min(max(1.0, float(max_speedup)), 1.65)
+        tok_cfg = getattr(getattr(model, "audio_tokenizer", None), "config", None)
+        frame_rate = float(getattr(tok_cfg, "frame_rate", 25.0) or 25.0)
+        eff_max_speed = min(max(1.0, float(max_speedup)), 1.32)
         is_slowdown_mode = sync_mode == "video_slowdown"
         ref_txt_str = getattr(vc_prompt, "ref_text", "") or ""
         ref_tok_len = int(vc_prompt.ref_audio_tokens.shape[-1]) if hasattr(vc_prompt, "ref_audio_tokens") else 0
 
-        for it in valid_items:
+        chrono_items = sorted(valid_items, key=lambda x: (float(x["start"]), int(x["id"])))
+        prev_est_end = 0.0
+        for idx_c, it in enumerate(chrono_items):
             s_i = max(0.0, float(it["start"]))
             e_i = max(s_i + 0.15, float(it["end"]))
-            nxt = float(it["next_start"]) if it.get("next_start") is not None else e_i
-            avail_win = max(0.25, max(e_i, nxt) - s_i - 0.02)
-            it["avail_win"] = avail_win
+            nxt_s = (
+                float(chrono_items[idx_c + 1]["start"])
+                if idx_c + 1 < len(chrono_items)
+                else (float(it["next_start"]) if it.get("next_start") is not None else e_i)
+            )
+            base_win = max(0.25, max(e_i, nxt_s) - s_i - 0.02)
+
             if is_slowdown_mode:
+                it["avail_win"] = base_win
                 it["native_speed"] = float(base_speed)
+                continue
+
+            est_dur = 0.0
+            if getattr(model, "duration_estimator", None) is not None and ref_tok_len > 0:
+                try:
+                    est_tokens = float(
+                        model.duration_estimator.estimate_duration(
+                            it["clean_text"], ref_txt_str, ref_tok_len
+                        )
+                    )
+                    est_dur = est_tokens / frame_rate
+                except Exception:
+                    est_dur = 0.0
+            if est_dur <= 0.1:
+                est_dur = max(0.35, len(it["clean_text"].split()) / 4.0)
+
+            spare_before = max(0.0, s_i - (prev_est_end + 0.045)) if idx_c > 0 else 0.0
+            pull_est = min(spare_before, max(0.0, est_dur - base_win), 2.2)
+            elastic_est_win = base_win + pull_est
+            it["avail_win"] = elastic_est_win
+
+            if est_dur > elastic_est_win * 1.03:
+                it["native_speed"] = round(
+                    min(eff_max_speed, max(float(base_speed), est_dur / elastic_est_win)), 3
+                )
             else:
-                est_dur = 0.0
-                if getattr(model, "duration_estimator", None) is not None and ref_tok_len > 0:
-                    try:
-                        est_dur = float(model.duration_estimator.estimate_duration(it["clean_text"], ref_txt_str, ref_tok_len))
-                    except Exception:
-                        est_dur = 0.0
-                if est_dur <= 0.1:
-                    est_dur = max(0.35, len(it["clean_text"].split()) / 4.2)
-                if est_dur > avail_win:
-                    it["native_speed"] = round(min(eff_max_speed, max(float(base_speed), est_dur / avail_win)), 3)
-                else:
-                    it["native_speed"] = float(base_speed)
+                it["native_speed"] = float(base_speed)
+
+            prev_est_end = max(0.0, s_i - pull_est) + (est_dur / max(0.5, it["native_speed"]))
 
         raw_results = []
         done_infer = 0
@@ -1119,7 +1145,7 @@ def handle_render_batch(payload: dict) -> dict:
                     _, active_dur = _prepare_clean_speech_array(arr, sr)
                     avail_w = float(it.get("avail_win", 2.0))
                     cur_s = float(it.get("native_speed", base_speed))
-                    if active_dur > avail_w * 1.06 and cur_s < eff_max_speed - 0.03:
+                    if active_dur > avail_w * 1.08 and cur_s < eff_max_speed - 0.03:
                         retry_spd = round(min(eff_max_speed, cur_s * (active_dur / avail_w)), 3)
                         try:
                             it_spd = dict(it)
