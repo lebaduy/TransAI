@@ -62,6 +62,8 @@ pub struct TranslateConfig {
     pub glossary: Vec<GlossaryEntry>,
     #[serde(default)]
     pub custom_prompt: String,
+    #[serde(default)]
+    pub only_untranslated: bool,
 }
 
 fn default_sync_mode() -> String {

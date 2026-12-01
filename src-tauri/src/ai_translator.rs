@@ -1,7 +1,7 @@
 use crate::models::{GlossaryEntry, SrtSegment, TranslateConfig};
 use anyhow::{anyhow, Context, Result};
-use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use serde::{Deserialize, Deserializer, Serialize};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
 pub fn default_delta_force_glossary() -> Vec<GlossaryEntry> {
@@ -143,14 +143,35 @@ struct PromptLine<'a> {
     text: &'a str,
 }
 
+fn deserialize_id_flexible<'de, D>(deserializer: D) -> std::result::Result<usize, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let v = serde_json::Value::deserialize(deserializer)?;
+    match v {
+        serde_json::Value::Number(n) => n
+            .as_u64()
+            .map(|x| x as usize)
+            .ok_or_else(|| serde::de::Error::custom("invalid numeric id")),
+        serde_json::Value::String(s) => s
+            .trim()
+            .parse::<usize>()
+            .map_err(|_| serde::de::Error::custom("invalid string id")),
+        _ => Err(serde::de::Error::custom("id must be integer or numeric string")),
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct TranslatedItem {
+    #[serde(deserialize_with = "deserialize_id_flexible")]
     id: usize,
+    #[serde(alias = "text", alias = "translation", alias = "translated_text")]
     vi: String,
 }
 
 #[derive(Debug, Deserialize)]
 struct WrappedItems {
+    #[serde(alias = "translations", alias = "lines", alias = "subtitles")]
     items: Vec<TranslatedItem>,
 }
 
@@ -165,6 +186,30 @@ fn strip_markdown_fences(raw: &str) -> String {
     s.to_string()
 }
 
+fn recover_partial_translated_items(cleaned: &str) -> HashMap<usize, String> {
+    let mut recovered = HashMap::new();
+    let bytes = cleaned.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'{' {
+            let slice = &cleaned[i..];
+            let mut stream = serde_json::Deserializer::from_str(slice).into_iter::<TranslatedItem>();
+            if let Some(Ok(item)) = stream.next() {
+                let consumed = stream.byte_offset();
+                recovered.insert(item.id, item.vi);
+                i += consumed.max(1);
+                continue;
+            }
+        }
+        if let Some(ch) = std::str::from_utf8(&bytes[i..]).ok().and_then(|s| s.chars().next()) {
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    recovered
+}
+
 pub fn parse_translated_json(raw: &str) -> Result<HashMap<usize, String>> {
     let cleaned = strip_markdown_fences(raw);
     if let Ok(list) = serde_json::from_str::<Vec<TranslatedItem>>(&cleaned) {
@@ -173,7 +218,7 @@ pub fn parse_translated_json(raw: &str) -> Result<HashMap<usize, String>> {
     if let Ok(wrapped) = serde_json::from_str::<WrappedItems>(&cleaned) {
         return Ok(wrapped.items.into_iter().map(|i| (i.id, i.vi)).collect());
     }
-    // Try extracting the outermost JSON array substring if the model added prose around it.
+    // Extract the outermost JSON array substring if the model added prose around it.
     if let (Some(l), Some(r)) = (cleaned.find('['), cleaned.rfind(']')) {
         if r > l {
             let slice = &cleaned[l..=r];
@@ -181,6 +226,11 @@ pub fn parse_translated_json(raw: &str) -> Result<HashMap<usize, String>> {
                 return Ok(list.into_iter().map(|i| (i.id, i.vi)).collect());
             }
         }
+    }
+    // Recover all valid `{...}` objects if a response was truncated mid-JSON.
+    let partial = recover_partial_translated_items(&cleaned);
+    if !partial.is_empty() {
+        return Ok(partial);
     }
     Err(anyhow!("Could not parse translation JSON array from LLM response: {cleaned}"))
 }
@@ -423,11 +473,26 @@ fn build_llm_prompts(
     prev_context: &[SrtSegment],
     cfg: &TranslateConfig,
 ) -> (String, String) {
+    let mut combined_lower = String::new();
+    for s in prev_context.iter().chain(batch.iter()) {
+        combined_lower.push_str(&s.original_text.to_lowercase());
+        combined_lower.push('\n');
+    }
+
     let mut glossary_block = String::new();
     if !cfg.glossary.is_empty() {
-        glossary_block.push_str("\nBẮT BUỘC dùng đúng bảng thuật ngữ Garena Delta Force VN sau:\n");
-        for g in &cfg.glossary {
-            if !g.source.trim().is_empty() && !g.target.trim().is_empty() {
+        let matched: Vec<&GlossaryEntry> = cfg
+            .glossary
+            .iter()
+            .filter(|g| {
+                let src = g.source.trim();
+                let tgt = g.target.trim();
+                !src.is_empty() && !tgt.is_empty() && combined_lower.contains(&src.to_lowercase())
+            })
+            .collect();
+        if !matched.is_empty() {
+            glossary_block.push_str("\nBẮT BUỘC dùng đúng bảng thuật ngữ Garena Delta Force VN sau:\n");
+            for g in matched {
                 glossary_block.push_str(&format!("- \"{}\" => \"{}\"\n", g.source.trim(), g.target.trim()));
             }
         }
@@ -482,9 +547,146 @@ pub fn normalize_gemini_model(raw: &str) -> String {
     }
 }
 
-pub fn parse_gemini_retry_seconds(json_val: &serde_json::Value, attempt: usize) -> Option<u64> {
+pub fn parse_api_keys(raw: &str) -> Vec<String> {
+    let mut keys = Vec::new();
+    let mut seen = HashSet::new();
+    for part in raw.split(|c| matches!(c, ',' | ';' | '\n' | '\r')) {
+        let k = part.trim();
+        if !k.is_empty() && seen.insert(k.to_string()) {
+            keys.push(k.to_string());
+        }
+    }
+    keys
+}
+
+pub fn gemini_fallback_models(primary: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let first = normalize_gemini_model(primary);
+    for m in [
+        first.as_str(),
+        "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
+        "gemini-2.0-flash",
+        "gemini-3-flash-preview",
+    ] {
+        if seen.insert(m.to_string()) {
+            out.push(m.to_string());
+        }
+    }
+    out
+}
+
+pub fn is_gemini_quota_exhausted(json_val: &serde_json::Value) -> bool {
     let raw_str = json_val.to_string();
-    if raw_str.contains("limit: 0") {
+    let lower = raw_str.to_lowercase();
+    if lower.contains("limit: 0")
+        || lower.contains("perday")
+        || lower.contains("per_day")
+        || lower.contains("generaterequestsperday")
+        || lower.contains("rpd")
+        || lower.contains("free_tier_requests")
+    {
+        return true;
+    }
+    if let Some(msg) = json_val["error"]["message"].as_str() {
+        let mlow = msg.to_lowercase();
+        if mlow.contains("exceeded your current quota") && !mlow.contains("per minute") && !mlow.contains("rpm") {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn extract_gemini_text(json_val: &serde_json::Value) -> Result<(String, Option<String>)> {
+    let finish_reason = json_val["candidates"][0]["finishReason"]
+        .as_str()
+        .map(str::to_string);
+    let block_reason = json_val["promptFeedback"]["blockReason"]
+        .as_str()
+        .map(str::to_string);
+
+    let mut combined = String::new();
+    if let Some(parts) = json_val["candidates"][0]["content"]["parts"].as_array() {
+        for part in parts {
+            if part.get("thought").and_then(|v| v.as_bool()) == Some(true) {
+                continue;
+            }
+            if let Some(t) = part.get("text").and_then(|v| v.as_str()) {
+                combined.push_str(t);
+            }
+        }
+    }
+
+    if combined.trim().is_empty() {
+        return Err(anyhow!(
+            "Empty Gemini response (finishReason={:?}, blockReason={:?}): {}",
+            finish_reason,
+            block_reason,
+            json_val
+        ));
+    }
+
+    Ok((combined, finish_reason))
+}
+
+pub fn build_gemini_request_body(
+    model: &str,
+    system_prompt: &str,
+    user_prompt: &str,
+    strict_schema: bool,
+) -> serde_json::Value {
+    let mut gen_cfg = serde_json::json!({
+        "temperature": 0.2,
+        "maxOutputTokens": 8192,
+        "responseMimeType": "application/json"
+    });
+
+    if strict_schema {
+        if let Some(obj) = gen_cfg.as_object_mut() {
+            obj.insert(
+                "responseSchema".to_string(),
+                serde_json::json!({
+                    "type": "ARRAY",
+                    "items": {
+                        "type": "OBJECT",
+                        "properties": {
+                            "id": { "type": "INTEGER" },
+                            "vi": { "type": "STRING" }
+                        },
+                        "required": ["id", "vi"]
+                    }
+                }),
+            );
+            if model.contains("2.5-flash") {
+                obj.insert(
+                    "thinkingConfig".to_string(),
+                    serde_json::json!({ "thinkingBudget": 0 }),
+                );
+            }
+        }
+    }
+
+    serde_json::json!({
+        "system_instruction": {
+            "parts": [{"text": system_prompt}]
+        },
+        "contents": [{
+            "role": "user",
+            "parts": [{"text": user_prompt}]
+        }],
+        "safetySettings": [
+            { "category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_NONE" },
+            { "category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "BLOCK_NONE" },
+            { "category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "BLOCK_NONE" },
+            { "category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE" }
+        ],
+        "generationConfig": gen_cfg
+    })
+}
+
+pub fn parse_gemini_retry_seconds(json_val: &serde_json::Value, attempt: usize) -> Option<u64> {
+    if is_gemini_quota_exhausted(json_val) {
         return None;
     }
 
@@ -509,81 +711,298 @@ pub fn parse_gemini_retry_seconds(json_val: &serde_json::Value, attempt: usize) 
     }
 
     let fallback = match attempt {
-        0 => 15,
-        1 => 25,
+        0 => 12,
+        1 => 22,
         2 => 35,
         _ => 45,
     };
     let wait = parsed_secs
         .map(|s| s.ceil() as u64)
         .unwrap_or(fallback)
-        .clamp(12, 90);
+        .clamp(12, 65);
     Some(wait)
 }
 
-async fn call_gemini<F>(
+#[derive(Debug)]
+struct GeminiSession {
+    keys: Vec<String>,
+    models: Vec<String>,
+    key_idx: usize,
+    model_idx: usize,
+    dead_keys: HashSet<usize>,
+    exhausted_pairs: HashSet<(usize, usize)>,
+}
+
+impl GeminiSession {
+    fn new(raw_keys: &str, primary_model: &str) -> Result<Self> {
+        let keys = parse_api_keys(raw_keys);
+        if keys.is_empty() {
+            return Err(anyhow!("Thiếu Gemini API Key."));
+        }
+        Ok(Self {
+            keys,
+            models: gemini_fallback_models(primary_model),
+            key_idx: 0,
+            model_idx: 0,
+            dead_keys: HashSet::new(),
+            exhausted_pairs: HashSet::new(),
+        })
+    }
+
+    fn current(&self) -> Option<(usize, usize, &str, &str)> {
+        if self.model_idx >= self.models.len() {
+            return None;
+        }
+        Some((
+            self.key_idx,
+            self.model_idx,
+            self.keys[self.key_idx].as_str(),
+            self.models[self.model_idx].as_str(),
+        ))
+    }
+
+    fn advance_key_or_model(&mut self, mark_key_dead: bool, mark_model_bad_for_all: bool) -> Option<(String, String)> {
+        if mark_key_dead {
+            self.dead_keys.insert(self.key_idx);
+        }
+        self.exhausted_pairs.insert((self.key_idx, self.model_idx));
+        if mark_model_bad_for_all {
+            for k in 0..self.keys.len() {
+                self.exhausted_pairs.insert((k, self.model_idx));
+            }
+        }
+
+        // Try remaining keys on current model first, then walk fallback models.
+        for m_off in 0..self.models.len() {
+            let m = (self.model_idx + m_off) % self.models.len();
+            if self.model_idx + m_off >= self.models.len() {
+                break;
+            }
+            let start_k = if m == self.model_idx { self.key_idx + 1 } else { 0 };
+            for k in start_k..self.keys.len() {
+                if !self.dead_keys.contains(&k) && !self.exhausted_pairs.contains(&(k, m)) {
+                    self.key_idx = k;
+                    self.model_idx = m;
+                    return Some((format!("Key #{}", k + 1), self.models[m].clone()));
+                }
+            }
+            // Also wrap around earlier keys on the same model if skipped earlier
+            if m == self.model_idx {
+                for k in 0..self.key_idx {
+                    if !self.dead_keys.contains(&k) && !self.exhausted_pairs.contains(&(k, m)) {
+                        self.key_idx = k;
+                        return Some((format!("Key #{}", k + 1), self.models[m].clone()));
+                    }
+                }
+            }
+        }
+        self.model_idx = self.models.len();
+        None
+    }
+}
+
+struct LlmRawResult {
+    text: String,
+    max_tokens_hit: bool,
+}
+
+fn sanitize_reqwest_err(err: reqwest::Error) -> String {
+    err.without_url().to_string()
+}
+
+async fn call_gemini_resilient<F>(
     client: &reqwest::Client,
-    cfg: &TranslateConfig,
+    session: &mut GeminiSession,
     system_prompt: &str,
     user_prompt: &str,
-    on_wait: F,
-) -> Result<String>
+    on_wait: &F,
+) -> Result<LlmRawResult>
 where
     F: Fn(String),
 {
-    if cfg.api_key.trim().is_empty() {
-        return Err(anyhow!("Thiếu Gemini API Key."));
-    }
-    let model = normalize_gemini_model(&cfg.model);
-    let url = format!(
-        "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={}",
-        cfg.api_key.trim()
-    );
-    let body = serde_json::json!({
-        "system_instruction": {
-            "parts": [{"text": system_prompt}]
-        },
-        "contents": [{
-            "role": "user",
-            "parts": [{"text": user_prompt}]
-        }],
-        "generationConfig": {
-            "responseMimeType": "application/json",
-            "temperature": 0.2
-        }
-    });
+    let mut rpm_waits_on_pair = 0usize;
+    let mut net_retries = 0usize;
+    let mut strict_schema = true;
 
-    let max_attempts = 5usize;
-    for attempt in 0..max_attempts {
-        let resp = client.post(&url).json(&body).send().await?;
-        let status = resp.status();
-        let json_val: serde_json::Value = resp.json().await?;
-        if status.is_success() {
-            let text = json_val["candidates"][0]["content"]["parts"][0]["text"]
-                .as_str()
-                .ok_or_else(|| anyhow!("Empty Gemini response: {json_val}"))?;
-            return Ok(text.to_string());
-        }
-
-        if (status.as_u16() == 429 || status.as_u16() == 503) && attempt + 1 < max_attempts {
-            let Some(wait_s) = parse_gemini_retry_seconds(&json_val, attempt) else {
-                return Err(anyhow!(
-                    "Model `{model}` có hạn mức Free Tier = 0 trên Google AI Studio. Hãy đổi sang `gemini-2.5-flash` hoặc `gemini-3-flash-preview`."
-                ));
-            };
-            on_wait(format!(
-                "Chạm giới hạn RPM gói Free Tier ({status}), tự đợi {wait_s}s rồi dịch tiếp lô hiện tại (lần thử {}/{})...",
-                attempt + 2,
-                max_attempts
+    loop {
+        let Some((_k_idx, _m_idx, api_key, model_ref)) = session.current() else {
+            return Err(anyhow!(
+                "Tất cả API Key / model Gemini dự phòng đều đã hết hạn mức hoặc lỗi. Bạn có thể bấm \"Dịch thiếu\" sau khi thêm key mới hoặc chuyển sang OpenAI / Groq / Google Dịch."
             ));
-            tokio::time::sleep(Duration::from_secs(wait_s)).await;
+        };
+        let model = model_ref.to_string();
+        let url = format!(
+            "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+        );
+        let body = build_gemini_request_body(&model, system_prompt, user_prompt, strict_schema);
+
+        let resp = match client.post(&url).json(&body).send().await {
+            Ok(r) => r,
+            Err(e) => {
+                if net_retries < 3 {
+                    let wait_s = 3_u64 * (1_u64 << net_retries);
+                    net_retries += 1;
+                    on_wait(format!(
+                        "Lỗi mạng/timeout Gemini ({}), tự thử lại sau {wait_s}s...",
+                        sanitize_reqwest_err(e)
+                    ));
+                    tokio::time::sleep(Duration::from_secs(wait_s)).await;
+                    continue;
+                }
+                return Err(anyhow!("Lỗi kết nối Gemini API: {}", sanitize_reqwest_err(e)));
+            }
+        };
+
+        let status = resp.status();
+        let raw_body = resp
+            .text()
+            .await
+            .map_err(|e| anyhow!("Lỗi đọc phản hồi Gemini API: {}", sanitize_reqwest_err(e)))?;
+        let json_val: serde_json::Value = serde_json::from_str(&raw_body).unwrap_or_else(|_| {
+            serde_json::json!({ "raw": raw_body.chars().take(400).collect::<String>() })
+        });
+
+        if status.is_success() {
+            match extract_gemini_text(&json_val) {
+                Ok((text, finish_reason)) => {
+                    return Ok(LlmRawResult {
+                        text,
+                        max_tokens_hit: finish_reason.as_deref() == Some("MAX_TOKENS"),
+                    });
+                }
+                Err(e) => {
+                    // If model returned SAFETY/RECITATION empty output even with BLOCK_NONE, try fallback model.
+                    let msg = e.to_string();
+                    if msg.contains("SAFETY") || msg.contains("RECITATION") {
+                        if let Some((k_lbl, next_m)) = session.advance_key_or_model(false, false) {
+                            rpm_waits_on_pair = 0;
+                            strict_schema = true;
+                            on_wait(format!(
+                                "Model `{model}` từ chối nội dung, chuyển sang `{next_m}` ({k_lbl})..."
+                            ));
+                            continue;
+                        }
+                    }
+                    return Err(e);
+                }
+            }
+        }
+
+        let code = status.as_u16();
+        // Invalid schema/thinkingConfig on certain models -> immediately downgrade strict_schema once.
+        if code == 400 && strict_schema {
+            strict_schema = false;
+            on_wait(format!(
+                "Model `{model}` không hỗ trợ thinkingBudget/responseSchema, tự gửi lại ở chế độ tương thích..."
+            ));
             continue;
         }
 
-        return Err(anyhow!("Gemini API error {status}: {json_val}"));
-    }
+        // Bad API key -> mark key dead and rotate immediately.
+        if code == 401 || code == 403 {
+            let reason = json_val["error"]["message"].as_str().unwrap_or("API Key không hợp lệ");
+            if let Some((k_lbl, next_m)) = session.advance_key_or_model(true, false) {
+                rpm_waits_on_pair = 0;
+                strict_schema = true;
+                on_wait(format!(
+                    "Key hiện tại lỗi {code} ({reason}), chuyển sang {k_lbl} (`{next_m}`)..."
+                ));
+                continue;
+            }
+            return Err(anyhow!("Gemini API Key lỗi {code}: {reason}"));
+        }
 
-    Err(anyhow!("Gemini API retry exhausted"))
+        // Model not found / unsupported on v1beta -> rotate fallback model.
+        if code == 404 {
+            if let Some((k_lbl, next_m)) = session.advance_key_or_model(false, true) {
+                rpm_waits_on_pair = 0;
+                strict_schema = true;
+                on_wait(format!(
+                    "Model `{model}` không khả dụng (404), chuyển sang `{next_m}` ({k_lbl})..."
+                ));
+                continue;
+            }
+            return Err(anyhow!("Model Gemini `{model}` không khả dụng (404): {json_val}"));
+        }
+
+        // Transient 500/502/503/504 -> short backoff, then fallback model.
+        if matches!(code, 500 | 502 | 503 | 504) {
+            if net_retries < 3 {
+                let wait_s = 3_u64 * (1_u64 << net_retries);
+                net_retries += 1;
+                on_wait(format!(
+                    "Máy chủ Gemini tạm quá tải (HTTP {code}), thử lại sau {wait_s}s..."
+                ));
+                tokio::time::sleep(Duration::from_secs(wait_s)).await;
+                continue;
+            }
+            if let Some((k_lbl, next_m)) = session.advance_key_or_model(false, false) {
+                net_retries = 0;
+                rpm_waits_on_pair = 0;
+                strict_schema = true;
+                on_wait(format!(
+                    "Model `{model}` lỗi {code} liên tiếp, chuyển sang `{next_m}` ({k_lbl})..."
+                ));
+                continue;
+            }
+        }
+
+        // 429 Rate Limit vs Daily Quota exhaustion.
+        if code == 429 {
+            if is_gemini_quota_exhausted(&json_val) {
+                if let Some((k_lbl, next_m)) = session.advance_key_or_model(false, false) {
+                    rpm_waits_on_pair = 0;
+                    strict_schema = true;
+                    on_wait(format!(
+                        "`{model}` hết hạn mức ngày/Free Tier, tự chuyển sang `{next_m}` ({k_lbl})..."
+                    ));
+                    continue;
+                }
+                return Err(anyhow!(
+                    "Hết hạn mức Gemini cho tất cả key/model khả dụng: {json_val}"
+                ));
+            }
+
+            // Short-term RPM limit: rotate immediately if multiple keys exist, otherwise backoff up to 3 tries then fallback model.
+            if session.keys.len() > 1 {
+                if let Some((k_lbl, next_m)) = session.advance_key_or_model(false, false) {
+                    rpm_waits_on_pair = 0;
+                    strict_schema = true;
+                    on_wait(format!(
+                        "Chạm giới hạn RPM trên `{model}`, xoay sang {k_lbl} (`{next_m}`)..."
+                    ));
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    continue;
+                }
+            }
+
+            if rpm_waits_on_pair < 3 {
+                let wait_s = parse_gemini_retry_seconds(&json_val, rpm_waits_on_pair).unwrap_or(15);
+                rpm_waits_on_pair += 1;
+                on_wait(format!(
+                    "Chạm giới hạn RPM `{model}` (429), tự đợi {wait_s}s rồi thử lại (lần {}/3)...",
+                    rpm_waits_on_pair
+                ));
+                tokio::time::sleep(Duration::from_secs(wait_s)).await;
+                continue;
+            }
+
+            if let Some((k_lbl, next_m)) = session.advance_key_or_model(false, false) {
+                rpm_waits_on_pair = 0;
+                strict_schema = true;
+                on_wait(format!(
+                    "`{model}` vẫn nghẽn RPM, chuyển sang model dự phòng `{next_m}` ({k_lbl})..."
+                ));
+                continue;
+            }
+        }
+
+        let err_msg = json_val["error"]["message"]
+            .as_str()
+            .map(str::to_string)
+            .unwrap_or_else(|| json_val.to_string());
+        return Err(anyhow!("Gemini API error {status} ({model}): {err_msg}"));
+    }
 }
 
 async fn call_openai_compatible<F>(
@@ -831,6 +1250,281 @@ where
     Ok(out_map)
 }
 
+pub fn needs_translation(seg: &SrtSegment, cfg: &TranslateConfig) -> bool {
+    let tr = seg.translated_text.trim();
+    if tr.is_empty() {
+        return true;
+    }
+    if tr == seg.original_text.trim() {
+        return true;
+    }
+    if cfg.target_lang.eq_ignore_ascii_case("vi") && !cfg.source_lang.eq_ignore_ascii_case("vi") {
+        let has_cjk = tr.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c));
+        if has_cjk {
+            return true;
+        }
+    }
+    false
+}
+
+fn apply_translated_items_for_indices(
+    updated: &mut [SrtSegment],
+    indices: &[usize],
+    tr_map: &HashMap<usize, String>,
+    glossary: &[GlossaryEntry],
+) -> (usize, Vec<usize>) {
+    let mut applied = 0usize;
+    let mut missing = Vec::new();
+    for &idx in indices {
+        let seg = &mut updated[idx];
+        if let Some(tr) = tr_map.get(&seg.id) {
+            let trimmed = tr.trim();
+            if !trimmed.is_empty() {
+                let enforced = apply_glossary_post(trimmed, glossary);
+                seg.translated_text = normalize_vi_for_omnivoice(&enforced);
+                applied += 1;
+                continue;
+            }
+        }
+        missing.push(idx);
+    }
+    (applied, missing)
+}
+
+async fn invoke_llm_raw<F>(
+    client: &reqwest::Client,
+    cfg: &TranslateConfig,
+    gemini_session: &mut Option<GeminiSession>,
+    sys_p: &str,
+    usr_p: &str,
+    is_last: bool,
+    on_wait: &F,
+) -> Result<LlmRawResult>
+where
+    F: Fn(String),
+{
+    match cfg.provider.as_str() {
+        "gemini" => {
+            let sess = gemini_session
+                .as_mut()
+                .ok_or_else(|| anyhow!("Gemini session not initialized"))?;
+            call_gemini_resilient(client, sess, sys_p, usr_p, on_wait).await
+        }
+        "openai" => {
+            let text = call_openai_compatible(client, cfg, sys_p, usr_p, on_wait).await?;
+            Ok(LlmRawResult {
+                text,
+                max_tokens_hit: false,
+            })
+        }
+        "ollama" => {
+            let text = call_ollama(client, cfg, sys_p, usr_p, is_last).await?;
+            Ok(LlmRawResult {
+                text,
+                max_tokens_hit: false,
+            })
+        }
+        other => Err(anyhow!("Unsupported LLM provider: {other}")),
+    }
+}
+
+pub async fn translate_segments_with_checkpoint<F, S>(
+    segments: &[SrtSegment],
+    cfg: &TranslateConfig,
+    on_progress: F,
+    mut on_checkpoint: S,
+) -> Result<Vec<SrtSegment>>
+where
+    F: Fn(usize, usize, String) + Send + Sync,
+    S: FnMut(&[SrtSegment]) + Send,
+{
+    if segments.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let target_indices: Vec<usize> = if cfg.only_untranslated {
+        segments
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, s)| needs_translation(s, cfg).then_some(idx))
+            .collect()
+    } else {
+        (0..segments.len()).collect()
+    };
+
+    let mut updated = segments.to_vec();
+    if target_indices.is_empty() {
+        on_progress(1, 1, "Tất cả các câu phụ đề đã được dịch sẵn.".to_string());
+        return Ok(updated);
+    }
+
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(20))
+        .timeout(Duration::from_secs(120))
+        .build()
+        .context("Failed to build HTTP client for translation")?;
+
+    let mut gemini_session = if cfg.provider == "gemini" {
+        Some(GeminiSession::new(&cfg.api_key, &cfg.model)?)
+    } else {
+        None
+    };
+
+    let batch_size = cfg.batch_size.clamp(5, 100);
+    let total_targets = target_indices.len();
+    let mut completed_targets = 0usize;
+    let mut queue: VecDeque<Vec<usize>> = target_indices
+        .chunks(batch_size)
+        .map(|c| c.to_vec())
+        .collect();
+    let mut batch_num = 0usize;
+
+    while let Some(chunk_indices) = queue.pop_front() {
+        let is_last = queue.is_empty();
+        let batch: Vec<SrtSegment> = chunk_indices.iter().map(|&i| updated[i].clone()).collect();
+        let first_idx = chunk_indices[0];
+        let prev_start = first_idx.saturating_sub(3);
+        let prev_context: Vec<SrtSegment> = updated[prev_start..first_idx].to_vec();
+        let wait_done = completed_targets;
+        let on_wait = |msg: String| on_progress(wait_done, total_targets, msg);
+
+        match cfg.provider.as_str() {
+            "google_free" => {
+                if batch_num > 0 {
+                    tokio::time::sleep(Duration::from_millis(850)).await;
+                }
+                let tr_map = translate_google_free_batch(&client, &batch, cfg, &on_wait).await?;
+                let (applied, _missing) = apply_translated_items_for_indices(
+                    &mut updated,
+                    &chunk_indices,
+                    &tr_map,
+                    &cfg.glossary,
+                );
+                completed_targets += applied.max(chunk_indices.len());
+                on_checkpoint(&updated);
+            }
+            "gemini" | "openai" | "ollama" => {
+                if batch_num > 0
+                    && cfg.provider == "gemini"
+                    && gemini_session.as_ref().is_some_and(|s| s.keys.len() == 1)
+                {
+                    tokio::time::sleep(Duration::from_millis(1200)).await;
+                }
+                let (sys_p, usr_p) = build_llm_prompts(&batch, &prev_context, cfg);
+                let raw = invoke_llm_raw(
+                    &client,
+                    cfg,
+                    &mut gemini_session,
+                    &sys_p,
+                    &usr_p,
+                    is_last,
+                    &on_wait,
+                )
+                .await?;
+
+                match parse_translated_json(&raw.text) {
+                    Ok(tr_map) => {
+                        let (applied, missing_indices) = apply_translated_items_for_indices(
+                            &mut updated,
+                            &chunk_indices,
+                            &tr_map,
+                            &cfg.glossary,
+                        );
+                        completed_targets += applied;
+                        if applied > 0 {
+                            on_checkpoint(&updated);
+                        }
+
+                        if !missing_indices.is_empty() {
+                            if (raw.max_tokens_hit || missing_indices.len() * 5 > chunk_indices.len())
+                                && missing_indices.len() > 8
+                            {
+                                let mid = missing_indices.len() / 2;
+                                let right = missing_indices[mid..].to_vec();
+                                let left = missing_indices[..mid].to_vec();
+                                queue.push_front(right);
+                                queue.push_front(left);
+                                on_wait(format!(
+                                    "Phản hồi bị cắt/thiếu ({} câu chưa xong), tự chia đôi lô để dịch tiếp...",
+                                    missing_indices.len()
+                                ));
+                                batch_num += 1;
+                                continue;
+                            }
+
+                            if (1..=5).contains(&missing_indices.len()) {
+                                on_wait(format!(
+                                    "Dịch bổ sung {} câu bị sót trong lô...",
+                                    missing_indices.len()
+                                ));
+                                let retry_batch: Vec<SrtSegment> =
+                                    missing_indices.iter().map(|&i| updated[i].clone()).collect();
+                                let (r_sys, r_usr) = build_llm_prompts(&retry_batch, &prev_context, cfg);
+                                if let Ok(r_raw) = invoke_llm_raw(
+                                    &client,
+                                    cfg,
+                                    &mut gemini_session,
+                                    &r_sys,
+                                    &r_usr,
+                                    is_last,
+                                    &on_wait,
+                                )
+                                .await
+                                {
+                                    if let Ok(r_map) = parse_translated_json(&r_raw.text) {
+                                        let (r_applied, _still_missing) =
+                                            apply_translated_items_for_indices(
+                                                &mut updated,
+                                                &missing_indices,
+                                                &r_map,
+                                                &cfg.glossary,
+                                            );
+                                        completed_targets += r_applied;
+                                        if r_applied > 0 {
+                                            on_checkpoint(&updated);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Err(parse_err) => {
+                        if chunk_indices.len() > 8 {
+                            let mid = chunk_indices.len() / 2;
+                            let right = chunk_indices[mid..].to_vec();
+                            let left = chunk_indices[..mid].to_vec();
+                            queue.push_front(right);
+                            queue.push_front(left);
+                            on_wait(format!(
+                                "JSON phản hồi chưa trọn vẹn ({} câu), tự chia nhỏ lô để thử lại...",
+                                chunk_indices.len()
+                            ));
+                            batch_num += 1;
+                            continue;
+                        }
+                        return Err(parse_err);
+                    }
+                }
+            }
+            other => return Err(anyhow!("Unsupported translator provider: {other}")),
+        }
+
+        batch_num += 1;
+        let done_clamped = completed_targets.min(total_targets);
+        let model_note = gemini_session
+            .as_ref()
+            .and_then(|s| s.current().map(|(_, _, _, m)| m.to_string()))
+            .unwrap_or_else(|| cfg.provider.clone());
+        on_progress(
+            done_clamped,
+            total_targets,
+            format!("Đã dịch {done_clamped}/{total_targets} câu qua {model_note}"),
+        );
+    }
+
+    Ok(updated)
+}
+
 pub async fn translate_segments<F>(
     segments: &[SrtSegment],
     cfg: &TranslateConfig,
@@ -839,72 +1533,27 @@ pub async fn translate_segments<F>(
 where
     F: Fn(usize, usize, String) + Send + Sync,
 {
-    if segments.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(120))
-        .build()
-        .context("Failed to build HTTP client for translation")?;
-
-    let batch_size = cfg.batch_size.clamp(5, 150);
-    let total = segments.len();
-    let mut updated = segments.to_vec();
-
-    for chunk_start in (0..total).step_by(batch_size) {
-        let chunk_end = (chunk_start + batch_size).min(total);
-        let is_last = chunk_end == total;
-        let batch = &segments[chunk_start..chunk_end];
-        let prev_start = chunk_start.saturating_sub(3);
-        let prev_context = &segments[prev_start..chunk_start];
-        let on_wait = |msg: String| on_progress(chunk_start, total, msg);
-
-        let translated_map = match cfg.provider.as_str() {
-            "google_free" => {
-                if chunk_start > 0 {
-                    tokio::time::sleep(Duration::from_millis(850)).await;
-                }
-                translate_google_free_batch(&client, batch, cfg, &on_wait).await?
-            }
-            "gemini" | "openai" | "ollama" => {
-                let (sys_p, usr_p) = build_llm_prompts(batch, prev_context, cfg);
-                let raw_resp = match cfg.provider.as_str() {
-                    "gemini" => call_gemini(&client, cfg, &sys_p, &usr_p, on_wait).await?,
-                    "openai" => {
-                        call_openai_compatible(&client, cfg, &sys_p, &usr_p, on_wait).await?
-                    }
-                    "ollama" => call_ollama(&client, cfg, &sys_p, &usr_p, is_last).await?,
-                    _ => unreachable!(),
-                };
-                parse_translated_json(&raw_resp)?
-            }
-            other => return Err(anyhow!("Unsupported translator provider: {other}")),
-        };
-
-        for seg in &mut updated[chunk_start..chunk_end] {
-            if let Some(tr) = translated_map.get(&seg.id) {
-                let enforced = apply_glossary_post(tr.trim(), &cfg.glossary);
-                seg.translated_text = normalize_vi_for_omnivoice(&enforced);
-            } else if seg.translated_text.trim().is_empty() {
-                seg.translated_text = seg.original_text.clone();
-            }
-        }
-
-        let done = chunk_end;
-        on_progress(
-            done,
-            total,
-            format!("Đã dịch {done}/{total} câu qua {}", cfg.provider),
-        );
-    }
-
-    Ok(updated)
+    translate_segments_with_checkpoint(segments, cfg, on_progress, |_| {}).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn dummy_cfg() -> TranslateConfig {
+        TranslateConfig {
+            provider: "gemini".to_string(),
+            api_key: String::new(),
+            base_url: String::new(),
+            model: "gemini-2.5-flash".to_string(),
+            source_lang: "zh".to_string(),
+            target_lang: "vi".to_string(),
+            batch_size: 35,
+            glossary: Vec::new(),
+            custom_prompt: String::new(),
+            only_untranslated: false,
+        }
+    }
 
     #[test]
     fn test_glossary_placeholder_roundtrip() {
@@ -944,18 +1593,23 @@ mod tests {
 
     #[test]
     fn test_parse_translated_json_variants() {
-        let fenced = "```json\n[{\"id\": 1, \"vi\": \"Xin chào\"}, {\"id\": 2, \"vi\": \"Rút quân ngay\"}]\n```";
+        let fenced = "```json\n[{\"id\": 1, \"vi\": \"Xin chào\"}, {\"id\": \"2\", \"text\": \"Rút quân ngay\"}]\n```";
         let m1 = parse_translated_json(fenced).unwrap();
         assert_eq!(m1.get(&1).map(String::as_str), Some("Xin chào"));
         assert_eq!(m1.get(&2).map(String::as_str), Some("Rút quân ngay"));
 
         let wrapped = r#"Here is the output: {"items": [{"id": 3, "vi": "Cẩn thận"}]}"#;
-        // Outer wrapper direct JSON
-        let wrapped_pure = r#"{"items": [{"id": 3, "vi": "Cẩn thận"}]}"#;
+        let wrapped_pure = r#"{"translations": [{"id": 3, "translation": "Cẩn thận"}]}"#;
         let m2 = parse_translated_json(wrapped_pure).unwrap();
         assert_eq!(m2.get(&3).map(String::as_str), Some("Cẩn thận"));
         let m3 = parse_translated_json(wrapped).unwrap();
         assert_eq!(m3.get(&3).map(String::as_str), Some("Cẩn thận"));
+
+        let truncated = "[{\"id\": 10, \"vi\": \"Đẩy lên\"}, {\"id\": 11, \"vi\": \"Kê góc\"}, {\"id\": 12, \"vi\": \"Cắt gi";
+        let m4 = parse_translated_json(truncated).unwrap();
+        assert_eq!(m4.len(), 2);
+        assert_eq!(m4.get(&10).map(String::as_str), Some("Đẩy lên"));
+        assert_eq!(m4.get(&11).map(String::as_str), Some("Kê góc"));
     }
 
     #[test]
@@ -971,6 +1625,15 @@ mod tests {
             }
         });
         assert_eq!(parse_gemini_retry_seconds(&zero_quota, 0), None);
+        assert!(is_gemini_quota_exhausted(&zero_quota));
+
+        let daily_rpd = serde_json::json!({
+            "error": {
+                "code": 429,
+                "message": "Quota exceeded for quota metric 'GenerateRequestsPerDayPerProjectPerModel'"
+            }
+        });
+        assert!(is_gemini_quota_exhausted(&daily_rpd));
 
         let rpm_limit_ms = serde_json::json!({
             "error": {
@@ -979,6 +1642,7 @@ mod tests {
                 "details": [{"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "2.216ms"}]
             }
         });
+        assert!(!is_gemini_quota_exhausted(&rpm_limit_ms));
         assert_eq!(parse_gemini_retry_seconds(&rpm_limit_ms, 0), Some(12));
 
         let rpm_limit_sec = serde_json::json!({
@@ -988,5 +1652,60 @@ mod tests {
             }
         });
         assert_eq!(parse_gemini_retry_seconds(&rpm_limit_sec, 0), Some(28));
+    }
+
+    #[test]
+    fn test_parse_keys_fallbacks_request_body_and_extract() {
+        let keys = parse_api_keys(" keyA , keyB;\nkeyA\r\n  keyC  ");
+        assert_eq!(keys, vec!["keyA", "keyB", "keyC"]);
+
+        let fallbacks = gemini_fallback_models("gemini-2.5-flash");
+        assert_eq!(fallbacks[0], "gemini-2.5-flash");
+        assert!(fallbacks.contains(&"gemini-2.5-flash-lite".to_string()));
+        assert!(fallbacks.contains(&"gemini-2.0-flash".to_string()));
+
+        let body_flash = build_gemini_request_body("gemini-2.5-flash", "sys", "usr", true);
+        assert_eq!(body_flash["generationConfig"]["thinkingConfig"]["thinkingBudget"], 0);
+        assert_eq!(body_flash["generationConfig"]["responseSchema"]["type"], "ARRAY");
+        assert_eq!(body_flash["safetySettings"].as_array().unwrap().len(), 4);
+
+        let body_pro = build_gemini_request_body("gemini-3.1-pro-preview", "sys", "usr", true);
+        assert!(body_pro["generationConfig"].get("thinkingConfig").is_none());
+
+        let thought_resp = serde_json::json!({
+            "candidates": [{
+                "finishReason": "STOP",
+                "content": {
+                    "parts": [
+                        {"thought": true, "text": "internal chain of thought"},
+                        {"text": "[{\"id\": 1, \"vi\": \"Bắt đầu\"}]"}
+                    ]
+                }
+            }]
+        });
+        let (extracted, reason) = extract_gemini_text(&thought_resp).unwrap();
+        assert_eq!(reason.as_deref(), Some("STOP"));
+        assert!(!extracted.contains("chain of thought"));
+        assert!(extracted.contains("Bắt đầu"));
+
+        let safety_resp = serde_json::json!({
+            "candidates": [{ "finishReason": "SAFETY", "content": { "parts": [] } }]
+        });
+        let err_msg = extract_gemini_text(&safety_resp).unwrap_err().to_string();
+        assert!(err_msg.contains("SAFETY"));
+    }
+
+    #[test]
+    fn test_needs_translation_checks_empty_same_and_cjk() {
+        let cfg = dummy_cfg();
+        let empty = SrtSegment { id: 1, original_text: "你好".into(), translated_text: "".into(), ..Default::default() };
+        let same = SrtSegment { id: 2, original_text: "测试".into(), translated_text: "测试".into(), ..Default::default() };
+        let cjk = SrtSegment { id: 3, original_text: "开火".into(), translated_text: "Bắn 开火 ngay".into(), ..Default::default() };
+        let ok = SrtSegment { id: 4, original_text: "撤离".into(), translated_text: "Rút quân ngay".into(), ..Default::default() };
+
+        assert!(needs_translation(&empty, &cfg));
+        assert!(needs_translation(&same, &cfg));
+        assert!(needs_translation(&cjk, &cfg));
+        assert!(!needs_translation(&ok, &cfg));
     }
 }

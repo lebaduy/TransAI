@@ -283,6 +283,25 @@ fn cleanup_orphan_wavs(lines_dir: &Path, segments: &[SrtSegment]) {
     }
 }
 
+fn save_session_segments_sync(proj_dir: &Path, segments: &[SrtSegment]) {
+    let _ = std::fs::create_dir_all(proj_dir);
+    let tmp_path = proj_dir.join("autosave_segments.json.tmp");
+    let path = proj_dir.join("autosave_segments.json");
+    if let Ok(json) = serde_json::to_string_pretty(segments) {
+        if std::fs::write(&tmp_path, json.as_bytes()).is_ok() {
+            let _ = std::fs::rename(&tmp_path, &path);
+        }
+    }
+    let fallback_id = proj_dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("proj_default");
+    let mut meta = read_meta_sync(proj_dir, fallback_id);
+    meta.segment_count = segments.len();
+    meta.updated_at_ms = now_ms();
+    write_meta_sync(proj_dir, &meta);
+}
+
 async fn save_session_segments(proj_dir: &Path, segments: &[SrtSegment]) {
     let _ = tokio::fs::create_dir_all(proj_dir).await;
     let path = proj_dir.join("autosave_segments.json");
@@ -569,27 +588,38 @@ async fn translate_srt_batch(
             message: format!("Đang gửi {} câu phụ đề sang {}...", total_lines, config.provider),
         },
     );
+    let proj_dir = state.project_dir();
     let app_prog = app.clone();
-    let translated = ai_translator::translate_segments(&segments, &config, move |done, total, msg| {
-        let pct = if total > 0 {
-            10 + ((done * 85) / total).min(85)
-        } else {
-            10
-        };
-        let _ = app_prog.emit(
-            "dub://progress",
-            ProgressEvent {
-                stage: "translate".to_string(),
-                done: pct,
-                total: 100,
-                message: msg.clone(),
-            },
-        );
-        let _ = app_prog.emit("dub://log", msg);
-    })
+    let app_cp = app.clone();
+    let proj_dir_cp = proj_dir.clone();
+    let translated = ai_translator::translate_segments_with_checkpoint(
+        &segments,
+        &config,
+        move |done, total, msg| {
+            let pct = if total > 0 {
+                10 + ((done * 85) / total).min(85)
+            } else {
+                10
+            };
+            let _ = app_prog.emit(
+                "dub://progress",
+                ProgressEvent {
+                    stage: "translate".to_string(),
+                    done: pct,
+                    total: 100,
+                    message: msg.clone(),
+                },
+            );
+            let _ = app_prog.emit("dub://log", msg);
+        },
+        move |partial| {
+            save_session_segments_sync(&proj_dir_cp, partial);
+            let _ = app_cp.emit("dub://translate-partial", partial);
+        },
+    )
     .await
     .map_err(|e| e.to_string())?;
-    save_session_segments(&state.project_dir(), &translated).await;
+    save_session_segments(&proj_dir, &translated).await;
     let _ = app.emit(
         "dub://progress",
         ProgressEvent {

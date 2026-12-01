@@ -57,6 +57,8 @@ _prompt_cache_key = None
 _prompt_cache_val = None
 _vieneu_model = None
 _vieneu_ref_cache = (None, None)
+_f5_model = None
+_f5_ref_cache = (None, None, None, 0.0)
 _server_instance = None
 
 
@@ -157,7 +159,7 @@ def _vram_stats() -> tuple[float, float]:
 
 
 def unload_model_locked() -> dict:
-    global _omni_model, _loaded_model_id, _prompt_cache_key, _prompt_cache_val, _vieneu_model, _vieneu_ref_cache
+    global _omni_model, _loaded_model_id, _prompt_cache_key, _prompt_cache_val, _vieneu_model, _vieneu_ref_cache, _f5_model, _f5_ref_cache
     if _omni_model is not None:
         if getattr(_omni_model, "_asr_pipe", None) is not None:
             _omni_model._asr_pipe = None
@@ -170,7 +172,17 @@ def unload_model_locked() -> dict:
             pass
         del _vieneu_model
         _vieneu_model = None
+    if _f5_model is not None:
+        del _f5_model
+        _f5_model = None
+    try:
+        import f5_tts.infer.utils_infer as _f5_ui
+        if getattr(_f5_ui, "asr_pipe", None) is not None:
+            _f5_ui.asr_pipe = None
+    except Exception:
+        pass
     _vieneu_ref_cache = (None, None)
+    _f5_ref_cache = (None, None, None, 0.0)
     _loaded_model_id = None
     _prompt_cache_key = None
     _prompt_cache_val = None
@@ -587,6 +599,149 @@ def _normalize_loudness(
     return np.clip(out, -0.95, 0.95).astype(np.float32)
 
 
+def _count_spoken_words(text: str) -> int:
+    tokens = re.findall(r"[0-9A-Za-zÀ-ỹ]+", text or "")
+    return max(1, len(tokens))
+
+
+def _compute_short_target_duration(
+    wc: int,
+    speed: float = 1.0,
+    linear_est: float | None = None,
+) -> float:
+    spd = max(0.80, min(1.45, float(speed or 1.0)))
+    min_dur = max(0.30, (wc * 0.18 + 0.10) / spd)
+    max_dur = max(0.46, (wc * 0.27 + 0.18) / spd)
+    default_dur = (wc * 0.23 + 0.14) / spd
+    raw = (linear_est / spd) if (linear_est is not None and linear_est > 0.05) else default_dur
+    return round(max(min_dur, min(max_dur, raw)), 3)
+
+
+def _count_energy_bursts(vec: np.ndarray, sr: int) -> int:
+    vec = np.asarray(vec, dtype=np.float32).reshape(-1)
+    hop = max(1, int(sr * 0.010))
+    n = len(vec) // hop
+    if n == 0:
+        return 0
+    env = np.sqrt((vec[: n * hop].reshape(n, hop) ** 2).mean(axis=1))
+    peak = float(env.max())
+    if peak <= 1e-6:
+        return 0
+    on = env > peak * (10.0 ** (-26.0 / 20.0))
+    min_gap = 7  # 70ms at 10ms hop
+    min_len = 5  # 50ms at 10ms hop
+    bursts = []
+    start = None
+    last_on = None
+    for idx_f, active in enumerate(on):
+        if active:
+            if start is None:
+                start = idx_f
+            elif idx_f - last_on > min_gap:
+                bursts.append((start, last_on))
+                start = idx_f
+            last_on = idx_f
+    if start is not None and last_on is not None:
+        bursts.append((start, last_on))
+    return sum(1 for a, b in bursts if (b - a + 1) >= min_len)
+
+
+def _resampled_rms_envelope(seg: np.ndarray, n_bins: int = 32) -> np.ndarray:
+    arr = np.asarray(seg, dtype=np.float32).reshape(-1)
+    if arr.size < n_bins:
+        return np.zeros(n_bins, dtype=np.float32)
+    step = arr.size // n_bins
+    trim_len = step * n_bins
+    rms = np.sqrt(np.mean(arr[:trim_len].reshape(n_bins, step) ** 2, axis=1) + 1e-12)
+    norm = float(np.linalg.norm(rms))
+    return (rms / norm).astype(np.float32) if norm > 1e-8 else np.zeros(n_bins, dtype=np.float32)
+
+
+def _mfcc_cosine_similarity(seg1: np.ndarray, seg2: np.ndarray, sr: int) -> float:
+    try:
+        if min(seg1.size, seg2.size) < 1024:
+            return 0.0
+        m1 = librosa.feature.mfcc(y=seg1.astype(np.float32), sr=sr, n_mfcc=13, n_fft=512, hop_length=160)
+        m2 = librosa.feature.mfcc(y=seg2.astype(np.float32), sr=sr, n_mfcc=13, n_fft=512, hop_length=160)
+        if m1.shape[1] < 2 or m2.shape[1] < 2:
+            return 0.0
+        target_t = 24
+        x_old1 = np.linspace(0.0, 1.0, m1.shape[1])
+        x_old2 = np.linspace(0.0, 1.0, m2.shape[1])
+        x_new = np.linspace(0.0, 1.0, target_t)
+        v1 = np.concatenate([np.interp(x_new, x_old1, row) for row in m1])
+        v2 = np.concatenate([np.interp(x_new, x_old2, row) for row in m2])
+        v1 = v1 - np.mean(v1)
+        v2 = v2 - np.mean(v2)
+        denom = float(np.linalg.norm(v1) * np.linalg.norm(v2))
+        return float(np.dot(v1, v2) / denom) if denom > 1e-8 else 0.0
+    except Exception:
+        return 0.0
+
+
+def _find_duplicate_split_point(
+    vec: np.ndarray,
+    sr: int,
+    wc: int,
+    speed: float = 1.0,
+) -> int | None:
+    if wc > 5 or vec is None or vec.size < int(sr * 0.45):
+        return None
+    try:
+        intervals = librosa.effects.split(vec, top_db=30, frame_length=512, hop_length=128)
+    except Exception:
+        return None
+    if len(intervals) < 2:
+        return None
+
+    min_gap_samples = int(0.06 * sr)
+    min_half_samples = int(max(0.18, wc * 0.11 / max(0.8, float(speed or 1.0))) * sr)
+
+    for k in range(len(intervals) - 1):
+        gap_start = int(intervals[k][1])
+        gap_end = int(intervals[k + 1][0])
+        if gap_end - gap_start < min_gap_samples:
+            continue
+        p1_start = int(intervals[0][0])
+        p2_end = int(intervals[-1][1])
+        if gap_start - p1_start < min_half_samples or p2_end - gap_end < min_half_samples:
+            continue
+
+        part1 = vec[p1_start:gap_start]
+        part2 = vec[gap_end:p2_end]
+        ratio = len(part2) / max(1, len(part1))
+        if not (0.55 <= ratio <= 1.85):
+            continue
+
+        env1 = _resampled_rms_envelope(part1, 32)
+        env2 = _resampled_rms_envelope(part2, 32)
+        env_sim = float(np.dot(env1, env2))
+        mfcc_sim = _mfcc_cosine_similarity(part1, part2, sr)
+        if env_sim >= 0.72 or (env_sim >= 0.55 and mfcc_sim >= 0.78):
+            return min(len(vec), gap_start + int(0.03 * sr))
+
+    return None
+
+
+def _trim_duplicate_pass_if_needed(
+    arr: np.ndarray,
+    sr: int,
+    norm_text: str,
+    speed: float = 1.0,
+) -> np.ndarray:
+    wc = _count_spoken_words(norm_text)
+    if wc > 5 or arr is None:
+        return arr
+    vec = np.atleast_1d(np.squeeze(np.asarray(arr, dtype=np.float32)))
+    if vec.size < int(sr * 0.45):
+        return vec
+    split_pt = _find_duplicate_split_point(vec, sr, wc, speed=speed)
+    if split_pt is not None and split_pt >= max(240, int(0.18 * sr)):
+        emit_log(f"Anti-repeat trimmed duplicated tail at {split_pt / sr:.2f}s for {wc}-word cue: {norm_text}")
+        return vec[:split_pt].astype(np.float32)
+    return vec
+
+
 def _validate_speech_audio(
     arr: np.ndarray,
     sr: int,
@@ -610,14 +765,25 @@ def _validate_speech_audio(
     if active_rms < 0.004:
         return False, f"low active rms={active_rms:.4f}"
 
-    wc = max(1, len((norm_text or "").split()))
-    spd = max(0.8, float(speed))
+    wc = _count_spoken_words(norm_text)
+    spd = max(0.8, float(speed or 1.0))
     min_dur = max(0.18, wc * 0.10 / spd)
-    max_dur = max(5.0, wc * 0.95 + 2.2)
     if dur < min_dur:
         return False, f"possible dropped word ({dur:.2f}s < {min_dur:.2f}s for {wc} words)"
-    if dur > max_dur:
-        return False, f"hallucinated/too long ({dur:.2f}s > {max_dur:.2f}s for {wc} words)"
+
+    if wc <= 5:
+        short_max_dur = (wc * 0.28 + 0.34) / max(0.85, min(spd, 1.35))
+        if dur > short_max_dur:
+            return False, f"short double-read suspected ({dur:.2f}s > {short_max_dur:.2f}s for {wc} words)"
+        if _find_duplicate_split_point(trimmed, sr, wc, speed=spd) is not None:
+            return False, f"duplicate repeated pass detected for {wc} words"
+        bursts = _count_energy_bursts(trimmed, sr)
+        if (wc <= 2 and bursts >= wc + 2) or (3 <= wc <= 5 and bursts >= wc + 3):
+            return False, f"excessive bursts ({bursts} for {wc} words)"
+    else:
+        max_dur = max(5.0, wc * 0.95 + 2.2)
+        if dur > max_dur:
+            return False, f"hallucinated/too long ({dur:.2f}s > {max_dur:.2f}s for {wc} words)"
     return True, "ok"
 
 
@@ -855,30 +1021,27 @@ def _generate_chunk_safe(model, batch_items, vc_prompt, lang, base_speed: float,
     langs = [lang] * bsz
     prompts = [vc_prompt] * bsz
     speeds = [float(it.get("native_speed", base_speed)) for it in batch_items]
+    durations = [it.get("short_duration") for it in batch_items]
 
-    def _run(sub_texts, sub_langs, sub_prompts, sub_speeds):
+    def _run(sub_texts, sub_langs, sub_prompts, sub_speeds, sub_durs):
+        gen_kwargs = dict(
+            text=sub_texts,
+            language=sub_langs,
+            voice_clone_prompt=sub_prompts,
+            speed=sub_speeds,
+            num_step=int(num_step),
+            pad_duration=0.0,
+            fade_duration=0.01,
+        )
+        if any(d is not None for d in sub_durs):
+            gen_kwargs["duration"] = sub_durs
+
         with torch.inference_mode():
             if torch.cuda.is_available():
                 with torch.amp.autocast("cuda", dtype=torch.float16):
-                    outs = model.generate(
-                        text=sub_texts,
-                        language=sub_langs,
-                        voice_clone_prompt=sub_prompts,
-                        speed=sub_speeds,
-                        num_step=int(num_step),
-                        pad_duration=0.0,
-                        fade_duration=0.01,
-                    )
+                    outs = model.generate(**gen_kwargs)
             else:
-                outs = model.generate(
-                    text=sub_texts,
-                    language=sub_langs,
-                    voice_clone_prompt=sub_prompts,
-                    speed=sub_speeds,
-                    num_step=int(num_step),
-                    pad_duration=0.0,
-                    fade_duration=0.01,
-                )
+                outs = model.generate(**gen_kwargs)
         arrs = []
         for w in outs:
             a = (
@@ -893,7 +1056,7 @@ def _generate_chunk_safe(model, batch_items, vc_prompt, lang, base_speed: float,
         return arrs
 
     try:
-        return _run(texts, langs, prompts, speeds)
+        return _run(texts, langs, prompts, speeds, durations)
     except torch.cuda.OutOfMemoryError:
         emit_log(f"CUDA OOM on batch_size={bsz}; retrying in sub-batches of 2...")
         if torch.cuda.is_available():
@@ -908,13 +1071,14 @@ def _generate_chunk_safe(model, batch_items, vc_prompt, lang, base_speed: float,
                         langs[i : i + sub_step],
                         prompts[i : i + sub_step],
                         speeds[i : i + sub_step],
+                        durations[i : i + sub_step],
                     )
                 )
             except torch.cuda.OutOfMemoryError:
                 if torch.cuda.is_available():
                     torch.cuda.empty_cache()
                 for j in range(i, min(i + sub_step, bsz)):
-                    out_arrs.extend(_run([texts[j]], [langs[j]], [prompts[j]], [speeds[j]]))
+                    out_arrs.extend(_run([texts[j]], [langs[j]], [prompts[j]], [speeds[j]], [durations[j]]))
         return out_arrs
 
 
@@ -923,6 +1087,14 @@ def _pack_length_similar_batches(sorted_items: list[dict], max_batch_size: int) 
     cur = []
     max_len = 0
     for it in sorted_items:
+        # Isolate 1-5 word cues into solo batches so padding never triggers duplicate speech.
+        if _count_spoken_words(it["clean_text"]) <= 5:
+            if cur:
+                batches.append(cur)
+                cur = []
+                max_len = 0
+            batches.append([it])
+            continue
         cur_len = len(it["clean_text"])
         if not cur:
             cur = [it]
@@ -936,9 +1108,6 @@ def _pack_length_similar_batches(sorted_items: list[dict], max_batch_size: int) 
     if cur:
         batches.append(cur)
     return batches
-
-
-_f5_model = None
 
 
 def _ensure_f5_tts_locked():
@@ -955,27 +1124,96 @@ def _ensure_f5_tts_locked():
     return _f5_model
 
 
+def _get_f5_preprocessed_ref(abs_ref: str, ref_text: str) -> tuple[str, str, float]:
+    global _f5_ref_cache
+    import f5_tts.infer.utils_infer as _f5_ui
+
+    mtime = os.path.getmtime(abs_ref)
+    key = (abs_ref, mtime, ref_text or "")
+    cached_key, proc_file, proc_txt, proc_dur = _f5_ref_cache
+    if cached_key == key and proc_file and os.path.isfile(proc_file):
+        return proc_file, proc_txt, proc_dur
+
+    proc_file, proc_txt = _f5_ui.preprocess_ref_audio_text(abs_ref, ref_text or "", show_info=lambda *_a, **_k: None)
+    if getattr(_f5_ui, "asr_pipe", None) is not None:
+        _f5_ui.asr_pipe = None
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    info = sf.info(proc_file)
+    proc_dur = float(info.frames) / max(1.0, float(info.samplerate))
+    _f5_ref_cache = (key, proc_file, proc_txt, proc_dur)
+    return proc_file, proc_txt, proc_dur
+
+
 def _generate_f5_tts_batch(
     items: list[dict],
     ref_audio_path: str,
     ref_text: str,
     base_speed: float,
 ) -> tuple[list[tuple[dict, np.ndarray]], int]:
+    from f5_tts.infer.utils_infer import infer_process
+    from f5_tts.model.utils import seed_everything
+
     sr = TARGET_SR
+    abs_ref = os.path.abspath(ref_audio_path) if ref_audio_path else ""
+    if not abs_ref or not os.path.isfile(abs_ref):
+        raise FileNotFoundError(f"Reference audio not found: {ref_audio_path}")
+
     with _model_lock:
         f5 = _ensure_f5_tts_locked()
+        proc_ref_file, proc_ref_text, proc_ref_dur = _get_f5_preprocessed_ref(abs_ref, ref_text)
         raw_results = []
         total = len(items)
         for idx, it in enumerate(items, start=1):
-            wav, out_sr, _ = f5.infer(
-                ref_file=ref_audio_path,
-                ref_text=ref_text or "",
-                gen_text=it["clean_text"],
-                speed=float(base_speed),
-            )
-            arr = np.asarray(wav, dtype=np.float32)
-            if int(out_sr) != sr:
-                arr = librosa.resample(arr, orig_sr=int(out_sr), target_sr=sr).astype(np.float32)
+            wc = _count_spoken_words(it["clean_text"])
+            is_short = wc <= 5
+            base_short_dur = _compute_short_target_duration(wc, speed=base_speed) if is_short else None
+
+            def _run_f5(fix_d: float | None, seed_val: int) -> np.ndarray:
+                seed_everything(seed_val)
+                wav, out_sr, _ = infer_process(
+                    proc_ref_file,
+                    proc_ref_text,
+                    it["clean_text"],
+                    f5.ema_model,
+                    f5.vocoder,
+                    f5.mel_spec_type,
+                    show_info=lambda *_a, **_k: None,
+                    progress=None,
+                    cross_fade_duration=0.0 if is_short else 0.15,
+                    speed=float(base_speed),
+                    fix_duration=fix_d,
+                    device=f5.device,
+                )
+                a = np.nan_to_num(np.atleast_1d(np.squeeze(np.asarray(wav, dtype=np.float32))))
+                if int(out_sr) != sr and a.size >= 16:
+                    a = librosa.resample(a, orig_sr=int(out_sr), target_sr=sr).astype(np.float32)
+                return a
+
+            fix_d0 = (proc_ref_dur + base_short_dur) if is_short else None
+            arr = _run_f5(fix_d0, 1024 + idx)
+            ok, reason = _validate_speech_audio(arr, sr, it["clean_text"], speed=base_speed)
+            if not ok:
+                emit_log(f"F5-TTS anti-repeat retry #{it['id']} ({reason})...")
+                best_arr = arr
+                factors = [0.85, 0.75] if is_short else [1.0]
+                for att, fac in enumerate(factors, start=1):
+                    cand_fix = (proc_ref_dur + max(0.28, base_short_dur * fac)) if is_short else None
+                    try:
+                        cand = _run_f5(cand_fix, 4096 + idx * 17 + att)
+                        cand_ok, _ = _validate_speech_audio(cand, sr, it["clean_text"], speed=base_speed)
+                        if cand_ok:
+                            best_arr = cand
+                            emit_log(f"F5-TTS recovered #{it['id']} cleanly on attempt {att}.")
+                            break
+                        if is_short and len(cand) < len(best_arr) and float(np.max(np.abs(cand))) >= 0.02:
+                            best_arr = cand
+                    except Exception as rex:
+                        emit_log(f"F5-TTS retry {att} error on #{it['id']}: {rex}")
+                arr = best_arr
+
+            arr = _trim_duplicate_pass_if_needed(arr, sr, it["clean_text"], speed=base_speed)
             raw_results.append((it, arr))
             if idx == total or idx % 3 == 0:
                 pct = 15 + int((idx / max(1, total)) * 70)
@@ -990,7 +1228,9 @@ def _ensure_vieneu_tts_locked():
     from vieneu import Vieneu
 
     emit_log("Downloading/loading VieNeu-TTS v3 Turbo (Vietnamese voice cloning)...")
-    _vieneu_model = Vieneu(mode="v3turbo", device="auto", dtype="auto", backend="auto")
+    _vieneu_model = Vieneu(mode="v3turbo", device="auto", dtype="auto", backend="auto", babble_retries=3)
+    if getattr(_vieneu_model, "engine", None) is not None and hasattr(_vieneu_model.engine, "babble_retries"):
+        _vieneu_model.engine.babble_retries = 3
     return _vieneu_model
 
 
@@ -1000,7 +1240,6 @@ def _generate_vieneu_tts_batch(
     ref_text: str,
     base_speed: float,
 ) -> tuple[list[tuple[dict, np.ndarray]], int]:
-    global _vieneu_ref_cache
     sr = TARGET_SR
     abs_ref = os.path.abspath(ref_audio_path) if ref_audio_path else ""
     if not abs_ref or not os.path.isfile(abs_ref):
@@ -1009,25 +1248,69 @@ def _generate_vieneu_tts_batch(
     with _model_lock:
         tts = _ensure_vieneu_tts_locked()
         out_sr = int(getattr(tts, "sample_rate", 48000) or 48000)
-        mtime = os.path.getmtime(abs_ref)
-        cache_key = (abs_ref, mtime)
-        if _vieneu_ref_cache[0] != cache_key or _vieneu_ref_cache[1] is None:
-            emit_log(f"VieNeu-TTS encoding reference {os.path.basename(abs_ref)}...")
-            ref_codes = tts.encode_reference(abs_ref, denoise=True)
-            _vieneu_ref_cache = (cache_key, ref_codes)
-        ref_codes = _vieneu_ref_cache[1]
+
+        def _run_vieneu(txt: str, **kw) -> np.ndarray:
+            wav = tts.infer(text=txt, ref_audio=abs_ref, denoise=True, **kw)
+            a = np.nan_to_num(np.atleast_1d(np.squeeze(np.asarray(wav, dtype=np.float32))))
+            if out_sr != sr and a.size >= 16:
+                a = librosa.resample(a, orig_sr=out_sr, target_sr=sr).astype(np.float32)
+            return a
 
         raw_results = []
         total = len(items)
         for idx, it in enumerate(items, start=1):
-            wav = tts.infer(
-                text=it["clean_text"],
-                ref_audio=abs_ref,
-                denoise=True,
-            )
-            arr = np.nan_to_num(np.atleast_1d(np.squeeze(np.asarray(wav, dtype=np.float32))))
-            if out_sr != sr and arr.size >= 16:
-                arr = librosa.resample(arr, orig_sr=out_sr, target_sr=sr).astype(np.float32)
+            wc = _count_spoken_words(it["clean_text"])
+            if wc <= 5:
+                short_max_frames = min(300, max(8, int(round((wc * 0.25 + 0.26) * 12.5))))
+                arr = _run_vieneu(
+                    it["clean_text"],
+                    temperature=0.55,
+                    top_k=15,
+                    top_p=0.85,
+                    repetition_penalty=1.35,
+                    max_new_frames=short_max_frames,
+                    batch_size=1,
+                )
+                ok, reason = _validate_speech_audio(arr, sr, it["clean_text"], speed=base_speed)
+                if not ok:
+                    emit_log(f"VieNeu anti-repeat retry #{it['id']} ({reason})...")
+                    best_arr = arr
+                    for att, fac in enumerate([0.85, 0.72], start=1):
+                        cand_frames = max(7, int(round(short_max_frames * fac)))
+                        try:
+                            cand = _run_vieneu(
+                                it["clean_text"],
+                                temperature=0.45,
+                                top_k=12,
+                                top_p=0.82,
+                                repetition_penalty=1.45,
+                                max_new_frames=cand_frames,
+                                batch_size=1,
+                            )
+                            cand_ok, _ = _validate_speech_audio(cand, sr, it["clean_text"], speed=base_speed)
+                            if cand_ok:
+                                best_arr = cand
+                                emit_log(f"VieNeu recovered #{it['id']} cleanly on attempt {att}.")
+                                break
+                            if len(cand) < len(best_arr) and float(np.max(np.abs(cand))) >= 0.02:
+                                best_arr = cand
+                        except Exception as rex:
+                            emit_log(f"VieNeu retry {att} error on #{it['id']}: {rex}")
+                    arr = best_arr
+                arr = _trim_duplicate_pass_if_needed(arr, sr, it["clean_text"], speed=base_speed)
+            else:
+                arr = _run_vieneu(it["clean_text"])
+                ok, reason = _validate_speech_audio(arr, sr, it["clean_text"], speed=base_speed)
+                if not ok and ("empty" in reason or "silent" in reason or "dropped" in reason):
+                    emit_log(f"VieNeu anti-drop retry #{it['id']} ({reason})...")
+                    try:
+                        cand = _run_vieneu(it["clean_text"], temperature=0.65)
+                        cand_ok, _ = _validate_speech_audio(cand, sr, it["clean_text"], speed=base_speed)
+                        if cand_ok or float(np.max(np.abs(cand))) > float(np.max(np.abs(arr))):
+                            arr = cand
+                    except Exception:
+                        pass
+
             raw_results.append((it, arr))
             if idx == total or idx % 3 == 0:
                 pct = 15 + int((idx / max(1, total)) * 70)
@@ -1115,25 +1398,63 @@ def handle_render_batch(payload: dict) -> dict:
                 else (float(it["next_start"]) if it.get("next_start") is not None else e_i)
             )
             base_win = max(0.25, max(e_i, nxt_s) - s_i - 0.02)
+            wc_c = _count_spoken_words(it["clean_text"])
+            is_short_cue = wc_c <= 5
+
+            est_lin = None
+            if getattr(model, "duration_estimator", None) is not None and ref_tok_len > 0:
+                try:
+                    est_lin = (
+                        float(
+                            model.duration_estimator.estimate_duration(
+                                it["clean_text"],
+                                ref_txt_str,
+                                ref_tok_len,
+                                low_threshold=None if is_short_cue else 50,
+                            )
+                        )
+                        / frame_rate
+                    )
+                except TypeError:
+                    try:
+                        est_lin = (
+                            float(
+                                model.duration_estimator.estimate_duration(
+                                    it["clean_text"], ref_txt_str, ref_tok_len
+                                )
+                            )
+                            / frame_rate
+                        )
+                    except Exception:
+                        est_lin = None
+                except Exception:
+                    est_lin = None
 
             if is_slowdown_mode:
                 it["avail_win"] = base_win
                 it["native_speed"] = float(base_speed)
+                it["short_duration"] = (
+                    _compute_short_target_duration(wc_c, speed=base_speed, linear_est=est_lin)
+                    if is_short_cue
+                    else None
+                )
                 continue
 
-            est_dur = 0.0
-            if getattr(model, "duration_estimator", None) is not None and ref_tok_len > 0:
-                try:
-                    est_tokens = float(
-                        model.duration_estimator.estimate_duration(
-                            it["clean_text"], ref_txt_str, ref_tok_len
-                        )
-                    )
-                    est_dur = est_tokens / frame_rate
-                except Exception:
-                    est_dur = 0.0
-            if est_dur <= 0.1:
-                est_dur = max(0.35, len(it["clean_text"].split()) / 4.0)
+            if is_short_cue:
+                short_dur = _compute_short_target_duration(wc_c, speed=base_speed, linear_est=est_lin)
+                spare_before = max(0.0, s_i - (prev_est_end + 0.045)) if idx_c > 0 else 0.0
+                pull_est = min(spare_before, max(0.0, short_dur - base_win), 2.2)
+                elastic_est_win = base_win + pull_est
+                it["avail_win"] = elastic_est_win
+                if elastic_est_win >= 0.32 and short_dur > elastic_est_win:
+                    short_dur = round(max(0.30, min(short_dur, elastic_est_win * 0.96)), 3)
+                it["short_duration"] = short_dur
+                it["native_speed"] = float(base_speed)
+                prev_est_end = max(0.0, s_i - pull_est) + short_dur
+                continue
+
+            it["short_duration"] = None
+            est_dur = est_lin if (est_lin is not None and est_lin > 0.1) else max(0.35, wc_c / 4.0)
 
             spare_before = max(0.0, s_i - (prev_est_end + 0.045)) if idx_c > 0 else 0.0
             pull_est = min(spare_before, max(0.0, est_dur - base_win), 2.2)
@@ -1176,18 +1497,36 @@ def handle_render_batch(payload: dict) -> dict:
 
             for it, arr in zip(batch_items, batch_arrs):
                 cur_spd = float(it.get("native_speed", base_speed))
+                wc_i = _count_spoken_words(it["clean_text"])
                 ok, reason = _validate_speech_audio(arr, sr, it["clean_text"], speed=cur_spd)
                 if not ok:
                     emit_log(
-                        f"Anti-drop retry for #{it['id']} ({reason}): re-rendering solo..."
+                        f"Anti-drop/repeat retry for #{it['id']} ({reason}): re-rendering solo..."
                     )
                     best_arr = arr
-                    for attempt, (step_try, spd_try) in enumerate(
-                        [(min(40, num_step + 8), max(0.95, cur_spd * 0.90)), (min(40, num_step + 10), 1.0)], start=1
-                    ):
+                    is_repeat_flag = (
+                        "double-read" in reason or "duplicate" in reason or "bursts" in reason
+                    )
+                    retry_specs = (
+                        [
+                            (min(32, num_step + 6), cur_spd, 0.86),
+                            (min(32, num_step + 6), cur_spd, 0.76),
+                        ]
+                        if (wc_i <= 5 and is_repeat_flag and it.get("short_duration") is not None)
+                        else [
+                            (min(40, num_step + 8), max(0.95, cur_spd * 0.90), 1.0),
+                            (min(40, num_step + 10), 1.0, 1.0),
+                        ]
+                    )
+                    for attempt, (step_try, spd_try, dur_scale) in enumerate(retry_specs, start=1):
                         try:
                             it_try = dict(it)
                             it_try["native_speed"] = spd_try
+                            if it.get("short_duration") is not None and dur_scale != 1.0:
+                                min_s_dur = max(0.28, wc_i * 0.16)
+                                it_try["short_duration"] = round(
+                                    max(min_s_dur, float(it["short_duration"]) * dur_scale), 3
+                                )
                             retry_arrs = _generate_chunk_safe(
                                 model, [it_try], vc_prompt, lang, spd_try, step_try
                             )
@@ -1198,9 +1537,12 @@ def handle_render_batch(payload: dict) -> dict:
                             if cand_ok:
                                 best_arr = cand
                                 it["native_speed"] = spd_try
-                                emit_log(f"Anti-drop recovered #{it['id']} on attempt {attempt}.")
+                                emit_log(f"Anti-drop/repeat recovered #{it['id']} on attempt {attempt}.")
                                 break
-                            if np.max(np.abs(np.nan_to_num(cand))) > np.max(np.abs(np.nan_to_num(best_arr))):
+                            if is_repeat_flag and wc_i <= 5:
+                                if len(cand) < len(best_arr) and float(np.max(np.abs(np.nan_to_num(cand)))) >= 0.02:
+                                    best_arr = cand
+                            elif np.max(np.abs(np.nan_to_num(cand))) > np.max(np.abs(np.nan_to_num(best_arr))):
                                 best_arr = cand
                             emit_log(
                                 f"Retry attempt {attempt} on #{it['id']} still flagged ({cand_reason})."
@@ -1209,8 +1551,10 @@ def handle_render_batch(payload: dict) -> dict:
                             emit_log(f"Retry attempt {attempt} error on #{it['id']}: {rex}")
                     arr = best_arr
 
+                arr = _trim_duplicate_pass_if_needed(arr, sr, it["clean_text"], speed=cur_spd)
+
                 # Native speed-fit pass inside OmniVoice if active speech still overflows avail_win
-                if not is_slowdown_mode:
+                if not is_slowdown_mode and it.get("short_duration") is None:
                     _, active_dur = _prepare_clean_speech_array(arr, sr)
                     avail_w = float(it.get("avail_win", 2.0))
                     cur_s = float(it.get("native_speed", base_speed))

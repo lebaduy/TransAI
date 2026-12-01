@@ -1,6 +1,6 @@
 {
   "name": "ckh-studio",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "description": "CKH Studio - AI Dubbing & Mini Video Editor (Rust/Tauri + OmniVoice FP16 Python Sidecar)",
   "scripts": {

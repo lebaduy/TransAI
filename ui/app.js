@@ -320,6 +320,16 @@ listen("dub://log", (event) => {
   appendLog(event.payload);
 });
 
+listen("dub://translate-partial", (event) => {
+  if (Array.isArray(event.payload) && event.payload.length) {
+    state.segments = event.payload;
+    renderSubtitleTable();
+    renderMultiTrackTimeline();
+    updateSubOverlayPreview();
+    if (state.selectedCueIdx >= 0) selectCue(state.selectedCueIdx, false);
+  }
+});
+
 // Layer Focus Selection
 function selectLayer(layer, switchInspector = true) {
   state.activeLayer = layer;
@@ -3162,10 +3172,18 @@ document.getElementById("btn-save-srt").addEventListener("click", async () => {
 });
 
 // Batch Translation
-document.getElementById("btn-translate-all").addEventListener("click", async () => {
+let translatingInFlight = false;
+async function runTranslation(onlyUntranslated = false) {
+  if (translatingInFlight) return;
   if (!state.segments.length) return alert("Chưa có phụ đề để dịch!");
+  const btnAll = document.getElementById("btn-translate-all");
+  const btnMissing = document.getElementById("btn-translate-missing");
+  translatingInFlight = true;
+  if (btnAll) btnAll.disabled = true;
+  if (btnMissing) btnMissing.disabled = true;
   try {
-    beginProgress(`Đang dịch ${state.segments.length} câu phụ đề...`);
+    const label = onlyUntranslated ? "các câu còn thiếu" : `${state.segments.length} câu phụ đề`;
+    beginProgress(`Đang dịch ${label}...`);
     const cfg = {
       provider: document.getElementById("tr-provider").value,
       api_key: document.getElementById("tr-api-key").value,
@@ -3173,9 +3191,10 @@ document.getElementById("btn-translate-all").addEventListener("click", async () 
       model: document.getElementById("tr-model").value,
       source_lang: document.getElementById("tr-src-lang").value,
       target_lang: document.getElementById("tr-tgt-lang").value,
-      batch_size: parseInt(document.getElementById("tr-batch-size").value, 10) || 65,
+      batch_size: parseInt(document.getElementById("tr-batch-size").value, 10) || 35,
       glossary: state.glossary.filter((g) => g.source.trim() && g.target.trim()),
       custom_prompt: document.getElementById("tr-custom-prompt").value || "",
+      only_untranslated: onlyUntranslated,
     };
     state.segments = await invoke("translate_srt_batch", { segments: state.segments, config: cfg });
     renderSubtitleTable();
@@ -3187,8 +3206,15 @@ document.getElementById("btn-translate-all").addEventListener("click", async () 
     failProgress(`Lỗi dịch thuật: ${e}`);
     alert(`Lỗi dịch thuật: ${e}`);
     appendLog(`Lỗi dịch: ${e}`);
+  } finally {
+    translatingInFlight = false;
+    if (btnAll) btnAll.disabled = false;
+    if (btnMissing) btnMissing.disabled = false;
   }
-});
+}
+
+document.getElementById("btn-translate-all")?.addEventListener("click", () => runTranslation(false));
+document.getElementById("btn-translate-missing")?.addEventListener("click", () => runTranslation(true));
 
 // OmniVoice Persistent Voice Profile (Chọn 1 lần dùng vĩnh viễn)
 function updateVoiceSavedBadge() {
