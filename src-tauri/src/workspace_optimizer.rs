@@ -181,16 +181,55 @@ pub fn purge_workspace_junk_inner(root_dir: &Path) -> CleanWorkspaceReport {
         }
     }
 
-    // 3. Clean orphan line_*.wav and corrupt 0-byte WAVs per project
+    // 3. Clean orphan line_*.wav, corrupt 0-byte WAVs, and stale delogo/edited MP4s per project
     let projects_dir = root_dir.join("projects");
     if projects_dir.is_dir() {
         let mut orphan_wavs = 0usize;
+        let mut stale_mp4s = 0usize;
         if let Ok(proj_entries) = std::fs::read_dir(&projects_dir) {
             for p_entry in proj_entries.flatten() {
                 let proj_path = p_entry.path();
                 if !proj_path.is_dir() {
                     continue;
                 }
+
+                let active_video_path = std::fs::read_to_string(proj_path.join("meta.json"))
+                    .ok()
+                    .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+                    .and_then(|v| v.get("video_path").and_then(|p| p.as_str()).map(|s| s.to_string()))
+                    .unwrap_or_default();
+                let active_canon = if !active_video_path.trim().is_empty() {
+                    Some(Path::new(active_video_path.trim()).to_path_buf())
+                } else {
+                    None
+                };
+                if let Ok(p_files) = std::fs::read_dir(&proj_path) {
+                    for f_entry in p_files.flatten() {
+                        let fp = f_entry.path();
+                        if !fp.is_file() {
+                            continue;
+                        }
+                        let fname = fp.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                        if (fname.starts_with("delogo_")
+                            || fname.starts_with("edited_timeline_")
+                            || fname.starts_with(".ckh_delogo_tmp_"))
+                            && fname.ends_with(".mp4")
+                        {
+                            let is_active = active_canon
+                                .as_ref()
+                                .is_some_and(|act| act == &fp || act.to_string_lossy().eq_ignore_ascii_case(&fp.to_string_lossy()));
+                            if !is_active {
+                                let sz = fp.metadata().map(|m| m.len()).unwrap_or(0);
+                                if std::fs::remove_file(&fp).is_ok() {
+                                    files_removed += 1;
+                                    bytes_freed += sz;
+                                    stale_mp4s += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+
                 let lines_dir = proj_path.join("omnivoice_lines");
                 if !lines_dir.is_dir() {
                     continue;
@@ -225,6 +264,9 @@ pub fn purge_workspace_junk_inner(root_dir: &Path) -> CleanWorkspaceReport {
         }
         if orphan_wavs > 0 {
             details.push(format!("{orphan_wavs} file voice thừa/lỗi"));
+        }
+        if stale_mp4s > 0 {
+            details.push(format!("{stale_mp4s} file video xóa sub/cắt thừa"));
         }
     }
 

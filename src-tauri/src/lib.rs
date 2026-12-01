@@ -939,9 +939,10 @@ async fn separate_video_vocals(
     app: AppHandle,
     state: State<'_, AppState>,
     media_path: String,
+    mode: Option<String>,
 ) -> Result<SeparateVocalsResponse, String> {
     let _gpu_guard = state.gpu_mutex.lock().await;
-    // Unload OmniVoice before HDemucs touches CUDA so 4GB VRAM never overflows.
+    // Unload OmniVoice before vocal separation touches CUDA so 4GB VRAM never overflows.
     {
         let mut omni = state.omnivoice.lock().await;
         let _ = omni.unload_and_stop().await;
@@ -951,9 +952,10 @@ async fn separate_video_vocals(
     let proj_dir = state.project_dir();
     let app_prog = app.clone();
     let app_log = app.clone();
-    let res = vocal_separator::separate_vocals_hdemucs(
+    let res = vocal_separator::separate_vocals_with_mode(
         Path::new(&media_path),
         &proj_dir,
+        mode.as_deref(),
         move |evt| {
             let _ = app_prog.emit("dub://progress", evt);
         },
@@ -1526,13 +1528,32 @@ async fn apply_delogo_to_video(
         return Err("Vui lòng thêm và bật ít nhất 1 khung xóa sub.".to_string());
     }
 
-    let out_path = proj_dir.join(format!("delogo_{}.mp4", now_ms()));
-    let work_dir = proj_dir.join("_delogo_work");
+    let src_p = Path::new(&src_path);
+    let target_dir = match src_p.parent() {
+        Some(p) if !p.as_os_str().is_empty() && !src_p.starts_with(&proj_dir) && p.is_dir() => {
+            p.to_path_buf()
+        }
+        _ => proj_dir.clone(),
+    };
+    let final_path = if target_dir != proj_dir {
+        let raw_stem = src_p
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("video");
+        let clean_stem = raw_stem.strip_suffix("_nosub").unwrap_or(raw_stem);
+        target_dir.join(format!("{clean_stem}_nosub.mp4"))
+    } else {
+        proj_dir.join("delogo_clean.mp4")
+    };
+
+    let stamp = now_ms();
+    let tmp_path = target_dir.join(format!(".ckh_delogo_tmp_{stamp}.mp4"));
+    let work_dir = target_dir.join(format!(".ckh_delogo_work_{stamp}"));
     let app_prog = app.clone();
 
-    let new_probe = ffmpeg_editor::apply_delogo_shapes_to_video(
-        Path::new(&src_path),
-        &out_path,
+    let res = ffmpeg_editor::apply_delogo_shapes_to_video(
+        src_p,
+        &tmp_path,
         &blur_shapes,
         use_nvenc,
         &work_dir,
@@ -1540,10 +1561,33 @@ async fn apply_delogo_to_video(
             let _ = app_prog.emit("dub://progress", evt);
         },
     )
-    .await
-    .map_err(|e| e.to_string())?;
-
+    .await;
     let _ = tokio::fs::remove_dir_all(&work_dir).await;
+    let new_probe = match res {
+        Ok(p) => p,
+        Err(e) => {
+            let _ = tokio::fs::remove_file(&tmp_path).await;
+            return Err(e.to_string());
+        }
+    };
+
+    if final_path.is_file() {
+        let _ = std::fs::remove_file(&final_path);
+    }
+    let out_path = if std::fs::rename(&tmp_path, &final_path).is_ok() {
+        final_path
+    } else {
+        tmp_path
+    };
+
+    if src_p.starts_with(&proj_dir) && src_p != out_path {
+        if let Some(name) = src_p.file_name().and_then(|n| n.to_str()) {
+            if name.starts_with("delogo_") || name.starts_with("edited_timeline_") {
+                let _ = std::fs::remove_file(src_p);
+            }
+        }
+    }
+    ffmpeg_editor::cleanup_old_edited_videos(&proj_dir, &out_path);
 
     let new_path_str = out_path.to_string_lossy().to_string();
     meta.video_path = new_path_str.clone();

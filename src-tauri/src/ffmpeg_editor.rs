@@ -305,13 +305,18 @@ where
     Ok((out_str, out_probe))
 }
 
-fn cleanup_old_edited_videos(proj_dir: &Path, keep: &Path) {
+pub(crate) fn cleanup_old_edited_videos(proj_dir: &Path, keep: &Path) {
     if let Ok(entries) = std::fs::read_dir(proj_dir) {
         for entry in entries.flatten() {
             let p = entry.path();
             if p != keep {
                 if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
-                    if name.starts_with("edited_timeline_") && name.ends_with(".mp4") {
+                    if (name.starts_with("edited_timeline_")
+                        || name.starts_with("delogo_")
+                        || name.starts_with(".ckh_delogo_tmp_")
+                        || name == "delogo_clean.mp4")
+                        && name.ends_with(".mp4")
+                    {
                         let _ = std::fs::remove_file(&p);
                     }
                 }

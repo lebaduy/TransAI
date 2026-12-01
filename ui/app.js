@@ -1014,7 +1014,9 @@ document.querySelectorAll(".blur-add-btn").forEach((btn) => {
 });
 document.getElementById("btn-delete-blur").addEventListener("click", deleteSelectedBlurShape);
 
+let bakingDelogo = false;
 document.getElementById("btn-bake-delogo")?.addEventListener("click", async () => {
+  if (bakingDelogo) return;
   if (!state.videoPath && !state.videoClips.length) {
     return alert("Hãy nhập video trước!");
   }
@@ -1023,7 +1025,21 @@ document.getElementById("btn-bake-delogo")?.addEventListener("click", async () =
     return alert("Vui lòng thêm và bật ít nhất 1 vùng xóa sub trước!");
   }
   if (!(await bakeEditedVideoIfNeeded())) return;
+
+  const btn = document.getElementById("btn-bake-delogo");
+  const oldLabel = btn ? btn.textContent : "";
+  bakingDelogo = true;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Đang xóa sub...";
+  }
   try {
+    // Nhả file handle của <video> để Windows cho phép ghi đè sạch file _nosub.mp4 / delogo
+    videoEl.pause();
+    videoEl.removeAttribute("src");
+    videoEl.dataset.loadedPath = "";
+    videoEl.load();
+
     beginProgress("Đang xử lý xóa phụ đề cứng trực tiếp vào video...");
     const resp = await invoke("apply_delogo_to_video", {
       blurShapes: state.blurShapes,
@@ -1031,10 +1047,16 @@ document.getElementById("btn-bake-delogo")?.addEventListener("click", async () =
     });
     applyProjectState(resp);
     setProgress(100, 100, "Đã xóa phụ đề cứng khỏi video nguồn thành công!");
-    appendLog("Đã áp dụng xóa sub trực tiếp vào video nguồn.");
+    appendLog(`Đã áp dụng xóa sub (lưu cạnh video gốc): ${resp?.meta?.video_path || ""}`);
   } catch (e) {
     failProgress(`Lỗi xóa sub: ${e}`);
     alert(`Lỗi xóa sub video: ${e}`);
+  } finally {
+    bakingDelogo = false;
+    if (btn) {
+      btn.textContent = oldLabel;
+      btn.disabled = !(state.blurShapes || []).some((s) => s.enabled !== false);
+    }
   }
 });
 
@@ -3449,12 +3471,20 @@ document.getElementById("btn-clear-bg-audio").addEventListener("click", async ()
   await persistProjectMeta();
 });
 
+let separatingVocals = false;
+document.getElementById("sep-vocal-mode")?.addEventListener("change", () => saveEditorPrefs());
+
 document.getElementById("btn-separate-vocals").addEventListener("click", async () => {
+  if (separatingVocals) return;
   if (!state.videoPath && !state.videoClips.length) return alert("Hãy mở file video/âm thanh trước!");
   if (!(await bakeEditedVideoIfNeeded())) return;
+  const sepBtn = document.getElementById("btn-separate-vocals");
+  const mode = document.getElementById("sep-vocal-mode")?.value || "roformer";
+  separatingVocals = true;
+  if (sepBtn) sepBtn.disabled = true;
   try {
     beginProgress("Đang giải phóng VRAM & nạp model AI tách giọng...");
-    const resp = await invoke("separate_video_vocals", { mediaPath: state.videoPath });
+    const resp = await invoke("separate_video_vocals", { mediaPath: state.videoPath, mode });
     state.noVocalsPath = resp.no_vocals_path;
     state.isolatedVocalsPath = resp.vocals_path;
     document.getElementById("bg-audio-path").value = resp.no_vocals_path;
@@ -3479,6 +3509,9 @@ document.getElementById("btn-separate-vocals").addEventListener("click", async (
     failProgress(`Lỗi tách giọng AI: ${e}`);
     alert(`Lỗi tách giọng AI: ${e}`);
     appendLog(`Lỗi tách giọng AI: ${e}`);
+  } finally {
+    separatingVocals = false;
+    if (sepBtn) sepBtn.disabled = false;
   }
 });
 
@@ -3668,6 +3701,7 @@ const editorValueIds = [
   "logo-end",
   "vol-orig",
   "vol-dub",
+  "sep-vocal-mode",
 ];
 const editorCheckIds = [
   "hardsub-enabled",
@@ -3681,10 +3715,12 @@ const editorCheckIds = [
 function saveEditorPrefs() {
   const data = {};
   editorValueIds.forEach((id) => {
-    data[id] = document.getElementById(id).value;
+    const el = document.getElementById(id);
+    if (el) data[id] = el.value;
   });
   editorCheckIds.forEach((id) => {
-    data[id] = document.getElementById(id).checked;
+    const el = document.getElementById(id);
+    if (el) data[id] = el.checked;
   });
   try {
     localStorage.setItem(EDITOR_PREFS_KEY, JSON.stringify(data));
@@ -3697,10 +3733,12 @@ function loadEditorPrefs() {
     if (!raw) return;
     const data = JSON.parse(raw);
     editorValueIds.forEach((id) => {
-      if (data[id] !== undefined) document.getElementById(id).value = data[id];
+      const el = document.getElementById(id);
+      if (el && data[id] !== undefined) el.value = data[id];
     });
     editorCheckIds.forEach((id) => {
-      if (typeof data[id] === "boolean") document.getElementById(id).checked = data[id];
+      const el = document.getElementById(id);
+      if (el && typeof data[id] === "boolean") el.checked = data[id];
     });
   } catch (_) {}
 }

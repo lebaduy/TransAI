@@ -1,6 +1,6 @@
 [package]
 name = "ai_dubbing_studio"
-version = "0.1.0"
+version = "0.1.1"
 description = "AI Dubbing & Mini Video Editor optimized for RTX 2050 4GB VRAM"
 edition = "2021"
 

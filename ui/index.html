@@ -335,6 +335,13 @@
                   <button id="btn-render-missing" class="btn btn-secondary" type="button">Đọc Thiếu</button>
                   <button id="btn-restitch" class="btn btn-secondary" type="button">Ghép</button>
                 </div>
+                <label>
+                  Chế độ tách giọng &amp; nền
+                  <select id="sep-vocal-mode">
+                    <option value="roformer" selected>RoFormer FP16 (Sạch nhất · nhanh x6)</option>
+                    <option value="hdemucs">HDemucs FP16 (Siêu nhanh x25)</option>
+                  </select>
+                </label>
                 <div class="btn-row">
                   <button id="btn-separate-vocals" class="btn btn-secondary" type="button" style="flex:1;">Tách Giọng &amp; Nền</button>
                   <button id="btn-use-sep-as-ref" class="btn btn-secondary btn-mini" type="button" disabled>Làm mẫu</button>
@@ -453,6 +460,9 @@
               <button id="btn-bake-delogo" class="btn btn-secondary" type="button" style="width:100%;" title="Ghi đè vùng xóa sub vào video nguồn để đẩy sang CapCut cũng sạch sub">
                 Áp dụng Xóa Sub vào Video
               </button>
+              <div class="small-muted" style="font-size:10.5px;line-height:1.35;">
+                Xuất MP4 tự xóa sub (không cần bấm). Chỉ bấm khi cần tạo 1 file <code>_nosub.mp4</code> cạnh video gốc cho CapCut — không lưu sang ổ C.
+              </div>
             </div>
           </div>
         </aside>

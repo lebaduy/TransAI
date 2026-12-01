@@ -7,13 +7,13 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 
 /// Unified local AI vocal/SFX separation worker supporting:
-/// - `roformer`: Mel-Band RoFormer (`vocals_mel_band_roformer.ckpt`, SOTA clarity on RTX 2050 FP16)
-/// - `demucs_ft`: Demucs `htdemucs_ft` 4-model ensemble with shift averaging
-/// - `hdemucs`: torchaudio `HDEMUCS_HIGH_MUSDB_PLUS` with per-chunk normalization
+/// - `roformer`: Mel-Band RoFormer (`vocals_mel_band_roformer.ckpt`, native FP16 direct chunking on GPU)
+/// - `hdemucs`: torchaudio `HDEMUCS_HIGH_MUSDB_PLUS` (FP16 autocast fast mode)
+/// - `demucs_ft`: Demucs `htdemucs_ft` fallback (FP16 autocast, zero shifts)
 /// All engines run through `postprocess_studio_stems()` for bass preservation, hiss suppression,
 /// speech-pause transparency gating, and soft-limited clarity restoration.
 const VOCAL_SEPARATE_SCRIPT: &str = r#"
-import gc, io, json, logging, os, re, shutil, sys
+import gc, inspect, io, json, logging, os, re, shutil, sys
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -51,19 +51,39 @@ def load_stereo_mix(path):
     return mix, int(file_sr)
 
 def smooth_envelope_mask(audio_2ch, sr, threshold_db=-42.0, soft_knee_db=8.0):
-    """Smooth speech-activity mask [0..1] with attack/release hold so silence passes raw audio untouched."""
+    """Smooth speech-activity mask [0..1] computed at ~2.2kHz envelope rate for fast long-track processing."""
     from scipy.ndimage import maximum_filter1d, uniform_filter1d
 
+    n = audio_2ch.shape[1]
     mono_abs = np.max(np.abs(audio_2ch), axis=0)
-    win_rms = max(64, int(sr * 0.025))
-    energy = uniform_filter1d(mono_abs * mono_abs, size=win_rms, mode="nearest")
-    env = np.sqrt(np.maximum(energy, 1e-12))
-
-    # Hangover hold (~80ms) prevents cutting tail consonants, then smooth transition (~45ms).
-    hold_len = max(128, int(sr * 0.080))
-    held = maximum_filter1d(env, size=hold_len, mode="nearest")
-    smooth_len = max(64, int(sr * 0.045))
-    smooth_env = uniform_filter1d(held, size=smooth_len, mode="nearest")
+    decim = max(1, int(sr // 2205))
+    if decim > 1 and n >= decim:
+        rem = n % decim
+        if rem:
+            pad_len = decim - rem
+            mono_sq = np.pad(mono_abs * mono_abs, (0, pad_len), mode="edge")
+        else:
+            mono_sq = mono_abs * mono_abs
+        energy_ds = mono_sq.reshape(-1, decim).mean(axis=1)
+        sr_ds = float(sr) / decim
+        win_rms = max(4, int(round(sr_ds * 0.025)))
+        energy_smooth = uniform_filter1d(energy_ds, size=win_rms, mode="nearest")
+        env_ds = np.sqrt(np.maximum(energy_smooth, 1e-12))
+        hold_len = max(6, int(round(sr_ds * 0.080)))
+        held_ds = maximum_filter1d(env_ds, size=hold_len, mode="nearest")
+        smooth_len = max(4, int(round(sr_ds * 0.045)))
+        smooth_ds = uniform_filter1d(held_ds, size=smooth_len, mode="nearest")
+        x_ds = (np.arange(len(smooth_ds), dtype=np.float32) + 0.5) * decim
+        x_full = np.arange(n, dtype=np.float32)
+        smooth_env = np.interp(x_full, x_ds, smooth_ds).astype(np.float32)
+    else:
+        win_rms = max(64, int(sr * 0.025))
+        energy = uniform_filter1d(mono_abs * mono_abs, size=win_rms, mode="nearest")
+        env = np.sqrt(np.maximum(energy, 1e-12))
+        hold_len = max(128, int(sr * 0.080))
+        held = maximum_filter1d(env, size=hold_len, mode="nearest")
+        smooth_len = max(64, int(sr * 0.045))
+        smooth_env = uniform_filter1d(held, size=smooth_len, mode="nearest")
 
     env_db = 20.0 * np.log10(np.maximum(smooth_env, 1e-8))
     mask = np.clip((env_db - (threshold_db - soft_knee_db)) / soft_knee_db, 0.0, 1.0)
@@ -91,16 +111,20 @@ def postprocess_studio_stems(mix, raw_other, raw_vocals, sr):
 
     gate = smooth_envelope_mask(voc_clean, sr, threshold_db=-42.0, soft_knee_db=8.0)
     voc_final = voc_clean * gate
+    del voc_clean
 
     # Blend separated background only where voice is active; keep original mix verbatim in silence.
     no_voc_blend = gate * raw_other + (1.0 - gate) * mix
+    del gate
 
     # Preserve original sub-bass (<85Hz) cleanly via phase-linear crossover.
     sos_lp = butter(4, 85.0 / nyq, btype="lowpass", output="sos")
     sos_hp = butter(4, 85.0 / nyq, btype="highpass", output="sos")
     no_voc_low = sosfiltfilt(sos_lp, mix, axis=1).astype(np.float32)
     no_voc_hi = sosfiltfilt(sos_hp, no_voc_blend, axis=1).astype(np.float32)
+    del no_voc_blend
     no_voc_clean = no_voc_low + no_voc_hi
+    del no_voc_low, no_voc_hi
 
     # Gentle clarity/loudness restoration for game SFX when quiet after stripping loud voice.
     rms = float(np.sqrt(np.mean(no_voc_clean * no_voc_clean)))
@@ -118,6 +142,7 @@ def postprocess_studio_stems(mix, raw_other, raw_vocals, sr):
         np.sign(no_voc_clean) * (thresh + np.float32(0.17) * np.tanh(over / np.float32(0.17))),
         no_voc_clean,
     )
+    del no_voc_clean, mag, over
 
     # Clean isolated vocals peak normalize (-1 dBFS) for voice cloning & audition.
     voc_peak = float(np.max(np.abs(voc_final)))
@@ -126,8 +151,84 @@ def postprocess_studio_stems(mix, raw_other, raw_vocals, sr):
         voc_out = voc_final * np.float32(voc_scale)
     else:
         voc_out = voc_final
+    del voc_final
 
+    limited = np.nan_to_num(limited, nan=0.0, posinf=0.98, neginf=-0.98)
+    voc_out = np.nan_to_num(voc_out, nan=0.0, posinf=0.98, neginf=-0.98)
     return np.clip(limited, -0.98, 0.98), np.clip(voc_out, -0.98, 0.98)
+
+def _is_cuda_oom(err):
+    oom_cls = getattr(getattr(torch, "cuda", None), "OutOfMemoryError", None)
+    if oom_cls is not None and isinstance(err, oom_cls):
+        return True
+    msg = str(err).lower()
+    return "out of memory" in msg or "cuda error: out of memory" in msg
+
+def _build_chunk_starts(total_len, chunk_size, step):
+    starts = []
+    for off in range(0, max(1, total_len), step):
+        if off + chunk_size >= total_len:
+            tail = max(0, total_len - chunk_size)
+            if not starts or starts[-1] != tail:
+                starts.append(tail)
+            break
+        starts.append(off)
+    return starts
+
+def _run_roformer_direct(model, dev, work_mix, sr, stft_hop, seg_dim_t):
+    total_len = work_mix.shape[1]
+    chunk_size = int(stft_hop) * (int(seg_dim_t) - 1)
+    fade = min(int(sr * 0.5), max(1, chunk_size // 6))
+    step = max(int(stft_hop), chunk_size - fade)
+    starts = _build_chunk_starts(total_len, chunk_size, step)
+    n_chunks = len(starts)
+
+    acc = np.zeros((2, total_len), dtype=np.float32)
+    wsum = np.zeros((1, total_len), dtype=np.float32)
+    ramp = (0.5 * (1.0 - np.cos(np.linspace(0.0, np.pi, fade, dtype=np.float32)))) if fade > 0 else np.empty(0, dtype=np.float32)
+
+    with torch.inference_mode():
+        for idx, st in enumerate(starts):
+            en = min(total_len, st + chunk_size)
+            L = en - st
+            seg = work_mix[:, st:en]
+            w = np.ones((1, L), dtype=np.float32)
+            fi = min(fade, L // 2)
+            if fi > 0:
+                r = ramp if fi == fade else (0.5 * (1.0 - np.cos(np.linspace(0.0, np.pi, fi, dtype=np.float32))))
+                if idx > 0:
+                    w[0, :fi] = r
+                if idx + 1 < n_chunks:
+                    w[0, -fi:] = r[::-1]
+
+            if float(np.max(np.abs(seg))) < 1e-4:
+                wsum[:, st:en] += w
+            else:
+                if L < chunk_size:
+                    pad_to = max(4096, ((L + int(stft_hop) - 1) // int(stft_hop)) * int(stft_hop))
+                    pad_to = min(chunk_size, pad_to)
+                    if pad_to > L:
+                        seg_in = np.pad(seg, ((0, 0), (0, pad_to - L)), mode="constant")
+                    else:
+                        seg_in = seg
+                else:
+                    seg_in = seg
+
+                inp = torch.from_numpy(np.ascontiguousarray(seg_in)).float().unsqueeze(0).to(dev)
+                out = model(inp)
+                if out.ndim == 4:
+                    voc_t = out[0, 0, :, :L]
+                else:
+                    voc_t = out[0, :, :L]
+                voc_chunk = voc_t.float().cpu().numpy()
+                acc[:, st:en] += voc_chunk * w
+                wsum[:, st:en] += w
+                del inp, out, voc_t
+
+            pct = 12 + int(((idx + 1) / max(1, n_chunks)) * 78)
+            prog(pct, 100, f"Mel-Band RoFormer FP16 đang tách giọng ({idx + 1}/{n_chunks} đoạn)...")
+
+    return acc / np.maximum(wsum, 1e-6)
 
 def run_roformer(mix, sr):
     # Ensure pickles/configs work smoothly on PyTorch >=2.6
@@ -145,9 +246,13 @@ def run_roformer(mix, sr):
     os.makedirs(tmp_dir, exist_ok=True)
 
     try:
-        prog(5, 100, "Đang nạp model Mel-Band RoFormer lên GPU...")
+        has_cuda = torch.cuda.is_available()
+        sep_params = inspect.signature(Separator.__init__).parameters
+        supports_native_fp16 = "use_native_fp16" in sep_params
 
-        # Intercept tqdm percentage updates on stderr so UI progress updates smoothly.
+        prog(5, 100, "Đang nạp model Mel-Band RoFormer FP16 lên GPU...")
+
+        # Intercept tqdm percentage updates on stderr for fallback sep.separate() path.
         real_stderr = sys.stderr
         last_pct = [-1]
         class TqdmBridge(io.TextIOBase):
@@ -165,7 +270,7 @@ def run_roformer(mix, sr):
 
         sys.stderr = TqdmBridge()
         try:
-            sep = Separator(
+            sep_kwargs = dict(
                 log_level=logging.WARNING,
                 model_file_dir=model_dir,
                 output_dir=tmp_dir,
@@ -173,10 +278,49 @@ def run_roformer(mix, sr):
                 normalization_threshold=1.0,
                 sample_rate=sr,
                 use_soundfile=True,
-                use_autocast=torch.cuda.is_available(),
-                mdxc_params={"segment_size": 256, "override_model_segment_size": False, "batch_size": 1, "overlap": 4},
+                mdxc_params={"segment_size": 512, "override_model_segment_size": True, "batch_size": 1, "overlap": 2},
             )
+            if has_cuda and supports_native_fp16:
+                sep_kwargs["use_autocast"] = False
+                sep_kwargs["use_native_fp16"] = True
+            else:
+                sep_kwargs["use_autocast"] = has_cuda
+
+            sep = Separator(**sep_kwargs)
             sep.load_model(model_filename="vocals_mel_band_roformer.ckpt")
+
+            mi = getattr(sep, "model_instance", None)
+            model_run = getattr(mi, "model_run", None) if mi is not None else None
+            cfg = getattr(mi, "model_data_cfgdict", None) if mi is not None else None
+            target_inst = getattr(getattr(cfg, "training", None), "target_instrument", None)
+
+            if mi is not None and getattr(mi, "is_roformer", False) and model_run is not None and target_inst == "vocals":
+                prog(12, 100, "Mel-Band RoFormer FP16 đang tách giọng trực tiếp trên VRAM...")
+                peak = float(np.max(np.abs(mix)))
+                if peak > 1.0:
+                    work_mix = (mix / peak).astype(np.float32)
+                    norm_scale = np.float32(peak)
+                else:
+                    work_mix = mix
+                    norm_scale = np.float32(1.0)
+
+                stft_hop = int(getattr(getattr(cfg, "model", None), "stft_hop_length", None) or cfg.audio.hop_length)
+                dev = next(model_run.parameters()).device
+                try:
+                    voc_norm = _run_roformer_direct(model_run, dev, work_mix, sr, stft_hop, 640)
+                except Exception as err:
+                    if has_cuda and _is_cuda_oom(err):
+                        prog(14, 100, "VRAM 4GB đầy, tự động giảm segment size để tiếp tục...")
+                        torch.cuda.empty_cache()
+                        voc_norm = _run_roformer_direct(model_run, dev, work_mix, sr, stft_hop, 384)
+                    else:
+                        raise
+
+                raw_voc = voc_norm * norm_scale
+                raw_other = mix[:, : raw_voc.shape[1]] - raw_voc
+                del sep
+                return raw_other, raw_voc
+
             prog(12, 100, "Mel-Band RoFormer đang tách giọng & âm nền sạch...")
             outputs = sep.separate(
                 in_wav,
@@ -249,7 +393,7 @@ def run_demucs_ft(mix, sr):
     win = sr * 40
     ov = sr * 2
     step = win - ov
-    starts = list(range(0, max(1, total_len - ov), step))
+    starts = _build_chunk_starts(total_len, win, step)
     n = len(starts)
 
     acc = np.zeros((2, total_len), dtype=np.float32)
@@ -260,22 +404,28 @@ def run_demucs_ft(mix, sr):
             en = min(total_len, st + win)
             seg = mix[:, st:en]
             L = seg.shape[1]
-            ref = seg.mean(0)
-            mu, sd = float(ref.mean()), float(ref.std()) + 1e-8
-            x = torch.from_numpy((seg - mu) / sd).float().unsqueeze(0)
-            out = apply_model(model, x, device=device, shifts=1, split=True, overlap=0.25, progress=False)[0]
-            voc = (out[vocal_idx] * sd + mu).cpu().numpy()[:, :L]
             w = np.ones((1, L), dtype=np.float32)
             fi = min(ov, L // 3)
             if i > 0 and fi > 0:
                 w[0, :fi] = np.linspace(0.0, 1.0, fi, dtype=np.float32)
             if i + 1 < n and fi > 0:
                 w[0, -fi:] = np.linspace(1.0, 0.0, fi, dtype=np.float32)
-            acc[:, st:en] += voc * w
-            wsum[:, st:en] += w
-            del x, out
-            if device == "cuda":
-                torch.cuda.empty_cache()
+
+            if float(np.max(np.abs(seg))) < 1e-4:
+                wsum[:, st:en] += w
+            else:
+                ref = seg.mean(0)
+                mu, sd = float(ref.mean()), float(ref.std()) + 1e-8
+                x = torch.from_numpy((seg - mu) / sd).float().unsqueeze(0)
+                if device == "cuda":
+                    with torch.amp.autocast("cuda", dtype=torch.float16):
+                        out = apply_model(model, x, device=device, shifts=0, split=True, overlap=0.1, progress=False)[0]
+                else:
+                    out = apply_model(model, x, device=device, shifts=0, split=True, overlap=0.1, progress=False)[0]
+                voc = (out[vocal_idx].float() * sd + mu).cpu().numpy()[:, :L]
+                acc[:, st:en] += voc * w
+                wsum[:, st:en] += w
+                del x, out
             pct = 12 + int(((i + 1) / max(1, n)) * 78)
             prog(pct, 100, f"Demucs htdemucs_ft đang tách giọng Trung ({i + 1}/{n} đoạn)...")
 
@@ -284,54 +434,79 @@ def run_demucs_ft(mix, sr):
     other_raw = mix - voc_raw
     return other_raw, voc_raw
 
-def run_hdemucs(mix, sr):
-    from torchaudio.pipelines import HDEMUCS_HIGH_MUSDB_PLUS
-
-    device = "cuda" if torch.cuda.is_available() else "cpu"
-    prog(5, 100, f"Đang nạp model tách giọng HDemucs dự phòng lên {device.upper()}...")
-    model = HDEMUCS_HIGH_MUSDB_PLUS.get_model().to(device)
-    model.eval()
-
+def _run_hdemucs_pass(model, device, mix, sr, win_sec):
     total_len = mix.shape[1]
-    win = sr * 15
-    ov = sr * 2
-    step = win - ov
-    starts = list(range(0, max(1, total_len - ov), step))
+    win = sr * win_sec
+    ov = int(sr * 1.5)
+    step = max(sr, win - ov)
+    starts = _build_chunk_starts(total_len, win, step)
     n = len(starts)
 
     acc = np.zeros((2, total_len), dtype=np.float32)
     wsum = np.zeros((1, total_len), dtype=np.float32)
+    ramp = 0.5 * (1.0 - np.cos(np.linspace(0.0, np.pi, ov, dtype=np.float32)))
 
     with torch.inference_mode():
         for i, st in enumerate(starts):
             en = min(total_len, st + win)
             seg = mix[:, st:en]
             L = seg.shape[1]
-            ref = seg.mean(0)
-            mu, sd = float(ref.mean()), float(ref.std()) + 1e-8
-            seg_norm = seg - mu
-            if abs(sd) > 1e-8:
-                seg_norm = seg_norm / sd
-            t_seg = torch.from_numpy(seg_norm).float()
-            if L < 4096:
-                t_seg = torch.nn.functional.pad(t_seg, (0, 4096 - L))
-            inp = t_seg.unsqueeze(0).to(device)
-            out = model(inp)[0, 3, :, :L].detach().cpu().numpy() * sd + mu
             w = np.ones((1, L), dtype=np.float32)
             fi = min(ov, L // 3)
-            if i > 0 and fi > 0:
-                w[0, :fi] = np.linspace(0.0, 1.0, fi, dtype=np.float32)
-            if i + 1 < n and fi > 0:
-                w[0, -fi:] = np.linspace(1.0, 0.0, fi, dtype=np.float32)
-            acc[:, st:en] += out * w
-            wsum[:, st:en] += w
-            del inp, out
-            pct = 12 + int(((i + 1) / max(1, n)) * 78)
-            prog(pct, 100, f"HDemucs đang tách giọng Trung ({i + 1}/{n} đoạn)...")
+            if fi > 0:
+                r = ramp if fi == ov else 0.5 * (1.0 - np.cos(np.linspace(0.0, np.pi, fi, dtype=np.float32)))
+                if i > 0:
+                    w[0, :fi] = r
+                if i + 1 < n:
+                    w[0, -fi:] = r[::-1]
 
-    del model
+            if float(np.max(np.abs(seg))) < 1e-4:
+                wsum[:, st:en] += w
+            else:
+                ref = seg.mean(0)
+                mu, sd = float(ref.mean()), float(ref.std()) + 1e-8
+                seg_norm = (seg - mu) / sd if abs(sd) > 1e-8 else (seg - mu)
+                t_seg = torch.from_numpy(seg_norm).float()
+                if L < 4096:
+                    t_seg = torch.nn.functional.pad(t_seg, (0, 4096 - L))
+                inp = t_seg.unsqueeze(0).to(device)
+                if device == "cuda":
+                    with torch.amp.autocast("cuda", dtype=torch.float16):
+                        raw = model(inp)
+                else:
+                    raw = model(inp)
+                out = raw[0, 3, :, :L].float().detach().cpu().numpy() * sd + mu
+                acc[:, st:en] += out * w
+                wsum[:, st:en] += w
+                del inp, raw, out
+
+            pct = 12 + int(((i + 1) / max(1, n)) * 78)
+            prog(pct, 100, f"HDemucs FP16 đang tách giọng Trung ({i + 1}/{n} đoạn)...")
+
     voc_raw = acc / np.maximum(wsum, 1e-6)
     other_raw = mix - voc_raw
+    return other_raw, voc_raw
+
+def run_hdemucs(mix, sr):
+    from torchaudio.pipelines import HDEMUCS_HIGH_MUSDB_PLUS
+
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    prog(5, 100, f"Đang nạp model tách giọng nhanh HDemucs FP16 lên {device.upper()}...")
+    model = HDEMUCS_HIGH_MUSDB_PLUS.get_model().to(device)
+    model.eval()
+
+    win_sec = 24 if device == "cuda" else 15
+    try:
+        other_raw, voc_raw = _run_hdemucs_pass(model, device, mix, sr, win_sec)
+    except Exception as err:
+        if device == "cuda" and _is_cuda_oom(err):
+            prog(14, 100, "VRAM 4GB đầy, tự động giảm cửa sổ HDemucs xuống 12s...")
+            torch.cuda.empty_cache()
+            other_raw, voc_raw = _run_hdemucs_pass(model, device, mix, sr, 12)
+        else:
+            raise
+    finally:
+        del model
     return other_raw, voc_raw
 
 mix, sr = load_stereo_mix(in_wav)
@@ -355,6 +530,13 @@ if torch.cuda.is_available():
 
 prog(100, 100, "Đã tách xong giọng Trung sạch nhiễu & giải phóng 100% VRAM!")
 "#;
+
+pub fn resolve_engine_order(mode: Option<&str>) -> [&'static str; 3] {
+    match mode.map(str::trim) {
+        Some("hdemucs") | Some("fast") => ["hdemucs", "roformer", "demucs_ft"],
+        _ => ["roformer", "hdemucs", "demucs_ft"],
+    }
+}
 
 pub fn resolve_uvr_model_dir() -> PathBuf {
     let hf_cache = Path::new(r"D:\huggingface_cache");
@@ -495,9 +677,10 @@ where
     Ok(())
 }
 
-pub async fn separate_vocals_hdemucs<F, L>(
+pub async fn separate_vocals_with_mode<F, L>(
     media_path: &Path,
     work_dir: &Path,
+    mode: Option<&str>,
     on_progress: F,
     on_log: L,
 ) -> Result<SeparateVocalsResponse>
@@ -514,10 +697,12 @@ where
     let model_dir = resolve_uvr_model_dir();
 
     on_log("Đang trích xuất âm thanh 44.1kHz stereo để tách giọng Trung...".to_string());
-    extract_44k_stereo_wav(media_path, &orig_stereo).await?;
+    if let Err(err) = extract_44k_stereo_wav(media_path, &orig_stereo).await {
+        let _ = tokio::fs::remove_file(&orig_stereo).await;
+        return Err(err);
+    }
 
-    // Tiered local AI separation: Mel-Band RoFormer -> Demucs htdemucs_ft -> normalized HDemucs.
-    let engines = ["roformer", "demucs_ft", "hdemucs"];
+    let engines = resolve_engine_order(mode);
     let mut last_err: Option<anyhow::Error> = None;
 
     for (idx, engine) in engines.iter().enumerate() {
@@ -548,6 +733,9 @@ where
         }
     }
 
+    // Remove temporary extracted 44.1kHz stereo mix so project work_dir stays lean on C:.
+    let _ = tokio::fs::remove_file(&orig_stereo).await;
+
     if let Some(err) = last_err {
         return Err(err);
     }
@@ -558,4 +746,51 @@ where
         vocals_path: vocals_path.to_string_lossy().to_string(),
         elapsed_sec,
     })
+}
+
+pub async fn separate_vocals_hdemucs<F, L>(
+    media_path: &Path,
+    work_dir: &Path,
+    on_progress: F,
+    on_log: L,
+) -> Result<SeparateVocalsResponse>
+where
+    F: Fn(ProgressEvent) + Send + Sync + 'static,
+    L: Fn(String) + Send + Sync + 'static,
+{
+    separate_vocals_with_mode(media_path, work_dir, None, on_progress, on_log).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_engine_order;
+
+    #[test]
+    fn resolve_engine_order_defaults_to_roformer_first() {
+        assert_eq!(resolve_engine_order(None), ["roformer", "hdemucs", "demucs_ft"]);
+        assert_eq!(
+            resolve_engine_order(Some("roformer")),
+            ["roformer", "hdemucs", "demucs_ft"]
+        );
+        assert_eq!(
+            resolve_engine_order(Some("unknown")),
+            ["roformer", "hdemucs", "demucs_ft"]
+        );
+    }
+
+    #[test]
+    fn resolve_engine_order_picks_hdemucs_first_for_fast_modes() {
+        assert_eq!(
+            resolve_engine_order(Some("hdemucs")),
+            ["hdemucs", "roformer", "demucs_ft"]
+        );
+        assert_eq!(
+            resolve_engine_order(Some("fast")),
+            ["hdemucs", "roformer", "demucs_ft"]
+        );
+        assert_eq!(
+            resolve_engine_order(Some("  hdemucs  ")),
+            ["hdemucs", "roformer", "demucs_ft"]
+        );
+    }
 }
