@@ -392,22 +392,9 @@ async fn extract_subtitles(
 
     let proj_dir = state.project_dir();
     let _ = tokio::fs::create_dir_all(&proj_dir).await;
-    let meta = read_meta_sync(&proj_dir, &state.active_id());
-    let transcribe_source = if !meta.isolated_vocals_path.trim().is_empty()
-        && Path::new(&meta.isolated_vocals_path).is_file()
-    {
-        let _ = app.emit(
-            "dub://log",
-            "Phát hiện file giọng gốc đã tách sẵn — ưu tiên dùng để nhận diện chính xác thời điểm nói."
-                .to_string(),
-        );
-        std::path::PathBuf::from(&meta.isolated_vocals_path)
-    } else {
-        std::path::PathBuf::from(&media_path)
-    };
     let app_log = app.clone();
     let res = whisper_engine::transcribe_to_segments(
-        &transcribe_source,
+        Path::new(&media_path),
         &proj_dir,
         &model_size,
         language_hint.as_deref(),

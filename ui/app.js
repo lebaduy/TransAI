@@ -2954,83 +2954,22 @@ document.getElementById("btn-save-srt").addEventListener("click", async () => {
   appendLog(`Đã xuất SRT (${useTranslated ? "Tiếng Việt" : "Gốc"}): ${out}`);
 });
 
-function buildTranslateConfig() {
-  return {
-    provider: document.getElementById("tr-provider").value,
-    api_key: document.getElementById("tr-api-key").value,
-    base_url: document.getElementById("tr-base-url").value,
-    model: document.getElementById("tr-model").value,
-    source_lang: document.getElementById("tr-src-lang").value,
-    target_lang: document.getElementById("tr-tgt-lang").value,
-    batch_size: parseInt(document.getElementById("tr-batch-size").value, 10) || 65,
-    glossary: state.glossary.filter((g) => g.source.trim() && g.target.trim()),
-    custom_prompt: document.getElementById("tr-custom-prompt").value || "",
-  };
-}
-
-document.getElementById("btn-auto-dub-all")?.addEventListener("click", async () => {
-  if (!state.videoPath && !state.videoClips.length) return alert("Hãy mở file video/âm thanh trước!");
-  let omniCfg;
-  try {
-    omniCfg = buildOmniConfig();
-  } catch (e) {
-    return alert(e.message || e);
-  }
-  if (!(await bakeEditedVideoIfNeeded())) return;
-
-  try {
-    beginProgress("Bước 1/3: Nhận diện giọng gốc & tạo phụ đề...");
-    const extractResp = await invoke("extract_subtitles", {
-      mediaPath: state.videoPath,
-      modelSize: document.getElementById("whisper-model").value,
-      languageHint: document.getElementById("whisper-lang").value,
-    });
-    state.segments = extractResp.segments;
-    updateMasterWav(null);
-    renderSubtitleTable();
-    renderMultiTrackTimeline();
-    selectCue(state.segments.length ? 0 : -1, false);
-    if (!state.segments.length) {
-      return setProgress(100, 100, "Không phát hiện được giọng nói nào trong video.");
-    }
-
-    setProgress(35, 100, `Bước 2/3: Đang dịch ${state.segments.length} câu phụ đề...`);
-    const trCfg = buildTranslateConfig();
-    state.segments = await invoke("translate_srt_batch", { segments: state.segments, config: trCfg });
-    renderSubtitleTable();
-    renderMultiTrackTimeline();
-    updateSubOverlayPreview();
-    if (state.selectedCueIdx >= 0) selectCue(state.selectedCueIdx, false);
-
-    setProgress(65, 100, `Bước 3/3: Đang đọc & ghép giọng lồng tiếng (${state.segments.length} câu)...`);
-    const omniResp = await invoke("render_all_omnivoice", {
-      segments: state.segments,
-      config: omniCfg,
-      onlyMissing: false,
-    });
-    state.segments = omniResp.segments;
-    updateMasterWav(omniResp.timeline);
-    renderSubtitleTable();
-    renderMultiTrackTimeline();
-    setProgress(
-      100,
-      100,
-      `Hoàn tất 3 bước: ${omniResp.timeline.rendered_lines} câu lồng tiếng (${omniResp.timeline.total_duration_sec.toFixed(1)}s)`
-    );
-    refreshSystemStatus();
-  } catch (e) {
-    failProgress(`Lỗi Auto-Dub: ${e}`);
-    alert(`Lỗi tự động lồng tiếng: ${e}`);
-    appendLog(`Lỗi Auto-Dub: ${e}`);
-  }
-});
-
 // Batch Translation
 document.getElementById("btn-translate-all").addEventListener("click", async () => {
   if (!state.segments.length) return alert("Chưa có phụ đề để dịch!");
   try {
     beginProgress(`Đang dịch ${state.segments.length} câu phụ đề...`);
-    const cfg = buildTranslateConfig();
+    const cfg = {
+      provider: document.getElementById("tr-provider").value,
+      api_key: document.getElementById("tr-api-key").value,
+      base_url: document.getElementById("tr-base-url").value,
+      model: document.getElementById("tr-model").value,
+      source_lang: document.getElementById("tr-src-lang").value,
+      target_lang: document.getElementById("tr-tgt-lang").value,
+      batch_size: parseInt(document.getElementById("tr-batch-size").value, 10) || 65,
+      glossary: state.glossary.filter((g) => g.source.trim() && g.target.trim()),
+      custom_prompt: document.getElementById("tr-custom-prompt").value || "",
+    };
     state.segments = await invoke("translate_srt_batch", { segments: state.segments, config: cfg });
     renderSubtitleTable();
     renderMultiTrackTimeline();
