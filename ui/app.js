@@ -49,6 +49,7 @@ const bgNoVocalsEl = document.getElementById("bg-novocals-sync");
 const lineAuditionEl = document.getElementById("line-audition-player");
 const canvasOverlay = document.getElementById("video-canvas-overlay");
 const blurShapesLayer = document.getElementById("blur-shapes-layer");
+const subDelogoBgCanvas = document.getElementById("sub-delogo-bg-canvas");
 const subOverlay = document.getElementById("sub-preview-overlay");
 const subBannerImg = document.getElementById("sub-banner-preview-img");
 const logoPreviewImg = document.getElementById("logo-preview-img");
@@ -336,13 +337,13 @@ function selectLayer(layer, switchInspector = true) {
     text: "Chữ Phụ Đề",
     banner: "Ảnh Nền Banner",
     logo: "Logo Thương Hiệu",
-    blur: "Shape Blur Che",
+    blur: "Xóa Phụ Đề",
   };
   document.getElementById("active-layer-pill").textContent = labelMap[layer] || "Chữ Phụ Đề";
 
   if (switchInspector) {
     if (layer === "logo") activateRightTab("logo");
-    else if (layer === "blur") activateRightTab("blur");
+    else if (layer === "blur") activateLeftTab("delogo");
     else activateRightTab("style");
   }
   if (typeof syncSelectionUI === "function") {
@@ -403,10 +404,14 @@ function updateSubOverlayPreview() {
   document.getElementById("sub-mask-w-val").textContent = Math.round(hs.mask_w_pct);
   document.getElementById("sub-mask-h-val").textContent = hs.mask_h_pct.toFixed(1);
 
+  const subTrackHidden = Boolean(
+    window.editorStore?.project?.timeline?.tracks?.some((t) => t.kind === "subtitle" && t.hidden)
+  );
   const hasMedia = Boolean(state.videoPath || state.videoClips.length);
-  if (!hs.enabled || !hasMedia) {
+  if (!hs.enabled || !hasMedia || subTrackHidden) {
     subOverlay.classList.add("hidden");
     subBannerImg.classList.add("hidden");
+    if (subDelogoBgCanvas) subDelogoBgCanvas.classList.add("hidden");
     return;
   }
 
@@ -434,6 +439,31 @@ function updateSubOverlayPreview() {
     subBannerImg.classList.add("hidden");
   }
 
+  // Transparent pixel-interpolation background under subtitle text (Delogo / Edge Stretch)
+  const isDelogoBg = hs.bg_mode === "delogo" || hs.bg_mode === "stretch";
+  const shouldShowDelogoBg = isDelogoBg && (hasCue || (hs.mask_always && hasVisibleSubs));
+  if (subDelogoBgCanvas) {
+    if (shouldShowDelogoBg) {
+      subDelogoBgCanvas.style.left = `${hs.pos_x_pct}%`;
+      subDelogoBgCanvas.style.top = `${hs.pos_y_pct}%`;
+      subDelogoBgCanvas.style.width = `${hs.mask_w_pct}%`;
+      subDelogoBgCanvas.style.height = `${hs.mask_h_pct}%`;
+      subDelogoBgCanvas.classList.remove("hidden");
+      requestAnimationFrame(() =>
+        paintDelogoPreviewCanvas(subDelogoBgCanvas, {
+          shape: hs.bg_mode,
+          x_pct: hs.pos_x_pct,
+          y_pct: hs.pos_y_pct,
+          w_pct: hs.mask_w_pct,
+          h_pct: hs.mask_h_pct,
+          blur_strength: hs.bg_mode === "stretch" ? 12 : 0,
+        })
+      );
+    } else {
+      subDelogoBgCanvas.classList.add("hidden");
+    }
+  }
+
   // Tuyệt đối không hiện chữ mẫu khi chưa tạo phụ đề hoặc kim đỏ không nằm trong câu nào
   if (!hasCue) {
     subOverlay.classList.add("hidden");
@@ -453,9 +483,9 @@ function updateSubOverlayPreview() {
   subOverlay.style.color = hs.text_color || "#ffffff";
   subOverlay.style.textShadow = `-1.2px -1.2px 0 ${outlineHex}, 1.2px -1.2px 0 ${outlineHex}, -1.2px 1.2px 0 ${outlineHex}, 1.2px 1.2px 0 ${outlineHex}`;
 
-  if (hs.bg_mode === "image" || hs.bg_mode === "none") {
+  if (hs.bg_mode === "image" || hs.bg_mode === "none" || isDelogoBg) {
     subOverlay.style.backgroundColor = "transparent";
-    subOverlay.style.backdropFilter = hs.blur_under ? "blur(5px)" : "none";
+    subOverlay.style.backdropFilter = !isDelogoBg && hs.blur_under ? "blur(5px)" : "none";
     subOverlay.style.minWidth = "auto";
     subOverlay.style.minHeight = "auto";
   } else {
@@ -563,46 +593,189 @@ bindCanvasDraggable(logoPreviewImg, "logo", (px, py) => {
   updateLogoOverlayPreview();
 });
 
-// Blur Mask Shapes (Draggable & Resizable Shapes for Covering Original Text / Watermarks)
+// Blur / Delogo Shapes (Draggable & Resizable Regions for Transparent Delogo / Edge Stretch / Blur)
 const SHAPE_LABELS = {
-  rect: "Chữ nhật",
-  rounded: "Bo góc mềm",
+  delogo: "Kéo biên trong suốt",
+  stretch: "Kéo pixel dọc",
+  rect: "Chữ nhật mờ",
+  rounded: "Bo góc mờ",
   ellipse: "Elip / Tròn",
-  feather: "Tán biên",
+  feather: "Tán biên mờ",
 };
+
+let _delogoScratch = null;
+function _getDelogoScratch() {
+  if (!_delogoScratch) _delogoScratch = document.createElement("canvas");
+  return _delogoScratch;
+}
+
+function paintDelogoPreviewCanvas(canvas, bs) {
+  if (!canvas || !videoEl || videoEl.readyState < 2 || !videoEl.videoWidth || !videoEl.videoHeight) return;
+  const vw = videoEl.videoWidth;
+  const vh = videoEl.videoHeight;
+  const wPct = Math.min(98, Math.max(2, Number(bs.w_pct || 32)));
+  const hPct = Math.min(98, Math.max(2, Number(bs.h_pct || 10)));
+  const xPct = Math.min(99, Math.max(1, Number(bs.x_pct || 50)));
+  const yPct = Math.min(99, Math.max(1, Number(bs.y_pct || 87)));
+
+  const sw = Math.max(4, Math.round((vw * wPct) / 100));
+  const sh = Math.max(4, Math.round((vh * hPct) / 100));
+  const sx = Math.max(1, Math.min(vw - sw - 1, Math.round((vw * xPct) / 100 - sw / 2)));
+  const sy = Math.max(1, Math.min(vh - sh - 1, Math.round((vh * yPct) / 100 - sh / 2)));
+
+  const dw = Math.max(32, Math.min(360, canvas.clientWidth || 200));
+  const dh = Math.max(14, Math.min(180, canvas.clientHeight || 40));
+  if (canvas.width !== dw) canvas.width = dw;
+  if (canvas.height !== dh) canvas.height = dh;
+
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+
+  const stripY = Math.min(4, Math.max(1, sy));
+  const topY = Math.max(0, sy - stripY);
+  const botH = Math.min(4, Math.max(1, vh - (sy + sh)));
+  const botY = Math.min(vh - botH, sy + sh);
+
+  ctx.clearRect(0, 0, dw, dh);
+  const softPx = bs.shape === "stretch" ? Math.max(0, Math.round((bs.blur_strength ?? 12) / 6)) : 1;
+  ctx.filter = softPx > 0 ? `blur(${softPx}px)` : "none";
+
+  // Vertical clean-border stretch & blend (top edge fades to bottom edge)
+  ctx.globalAlpha = 1.0;
+  ctx.drawImage(videoEl, sx, topY, sw, stripY, 0, 0, dw, dh);
+
+  const scratch = _getDelogoScratch();
+  if (scratch.width !== dw) scratch.width = dw;
+  if (scratch.height !== dh) scratch.height = dh;
+  const sctx = scratch.getContext("2d");
+  sctx.clearRect(0, 0, dw, dh);
+  sctx.globalCompositeOperation = "source-over";
+  sctx.drawImage(videoEl, sx, botY, sw, botH, 0, 0, dw, dh);
+  sctx.globalCompositeOperation = "destination-in";
+  const gradV = sctx.createLinearGradient(0, 0, 0, dh);
+  gradV.addColorStop(0, "rgba(0,0,0,0)");
+  gradV.addColorStop(1, "rgba(0,0,0,1)");
+  sctx.fillStyle = gradV;
+  sctx.fillRect(0, 0, dw, dh);
+  ctx.drawImage(scratch, 0, 0);
+
+  if (bs.shape === "delogo") {
+    // Blend horizontal clean-border samples (left + right edges) for 4-edge delogo interpolation preview
+    const stripX = Math.min(3, Math.max(1, sx));
+    const leftX = Math.max(0, sx - stripX);
+    const rightW = Math.min(3, Math.max(1, vw - (sx + sw)));
+    const rightX = Math.min(vw - rightW, sx + sw);
+
+    sctx.clearRect(0, 0, dw, dh);
+    sctx.globalCompositeOperation = "source-over";
+    sctx.drawImage(videoEl, leftX, sy, stripX, sh, 0, 0, dw, dh);
+    sctx.globalCompositeOperation = "destination-in";
+    const gradL = sctx.createLinearGradient(0, 0, dw, 0);
+    gradL.addColorStop(0, "rgba(0,0,0,0.45)");
+    gradL.addColorStop(0.5, "rgba(0,0,0,0)");
+    sctx.fillStyle = gradL;
+    sctx.fillRect(0, 0, dw, dh);
+    ctx.drawImage(scratch, 0, 0);
+
+    sctx.clearRect(0, 0, dw, dh);
+    sctx.globalCompositeOperation = "source-over";
+    sctx.drawImage(videoEl, rightX, sy, rightW, sh, 0, 0, dw, dh);
+    sctx.globalCompositeOperation = "destination-in";
+    const gradR = sctx.createLinearGradient(0, 0, dw, 0);
+    gradR.addColorStop(0.5, "rgba(0,0,0,0)");
+    gradR.addColorStop(1, "rgba(0,0,0,0.45)");
+    sctx.fillStyle = gradR;
+    sctx.fillRect(0, 0, dw, dh);
+    ctx.drawImage(scratch, 0, 0);
+  }
+  ctx.filter = "none";
+}
+
+function refreshDelogoCanvases() {
+  if (blurShapesLayer) {
+    const canvases = blurShapesLayer.querySelectorAll("canvas.delogo-live-canvas");
+    canvases.forEach((cvs) => {
+      const idx = parseInt(cvs.dataset.shapeIdx, 10);
+      const bs = (state.blurShapes || [])[idx];
+      if (bs && (bs.shape === "delogo" || bs.shape === "stretch")) {
+        paintDelogoPreviewCanvas(cvs, bs);
+      }
+    });
+  }
+  if (subDelogoBgCanvas && !subDelogoBgCanvas.classList.contains("hidden")) {
+    const hs = getHardsubConfigFromUI();
+    if (hs.bg_mode === "delogo" || hs.bg_mode === "stretch") {
+      paintDelogoPreviewCanvas(subDelogoBgCanvas, {
+        shape: hs.bg_mode,
+        x_pct: hs.pos_x_pct,
+        y_pct: hs.pos_y_pct,
+        w_pct: hs.mask_w_pct,
+        h_pct: hs.mask_h_pct,
+        blur_strength: hs.bg_mode === "stretch" ? 12 : 0,
+      });
+    }
+  }
+}
+
+let _delogoRafId = 0;
+function startDelogoPlaybackLoop() {
+  if (_delogoRafId) return;
+  const tick = () => {
+    _delogoRafId = 0;
+    const hasDelogoShape = (state.blurShapes || []).some(
+      (b) => b.enabled !== false && (b.shape === "delogo" || b.shape === "stretch")
+    );
+    const subBgMode = document.getElementById("sub-bg-mode")?.value;
+    const hasSubDelogo = subBgMode === "delogo" || subBgMode === "stretch";
+    if (!videoEl.paused && (hasDelogoShape || hasSubDelogo)) {
+      refreshDelogoCanvases();
+      _delogoRafId = requestAnimationFrame(tick);
+    }
+  };
+  _delogoRafId = requestAnimationFrame(tick);
+}
 
 function syncBlurInputsToShape(bs) {
   if (!bs) return;
+  const isDelogo = bs.shape === "delogo";
+  const isStretch = bs.shape === "stretch";
   document.getElementById("blur-enabled").checked = bs.enabled !== false;
-  document.getElementById("blur-shape-type").value = bs.shape || "rounded";
-  document.getElementById("blur-strength").value = bs.blur_strength ?? 18;
-  document.getElementById("blur-strength-val").textContent = Math.round(bs.blur_strength ?? 18);
-  document.getElementById("blur-tint").value = (bs.tint_opacity ?? 0.2).toFixed(2);
-  document.getElementById("blur-tint-val").textContent = Math.round((bs.tint_opacity ?? 0.2) * 100);
-  document.getElementById("blur-w").value = Math.round(bs.w_pct ?? 32);
-  document.getElementById("blur-w-val").textContent = Math.round(bs.w_pct ?? 32);
-  document.getElementById("blur-h").value = Math.round(bs.h_pct ?? 12);
-  document.getElementById("blur-h-val").textContent = Math.round(bs.h_pct ?? 12);
+  document.getElementById("blur-shape-type").value = bs.shape || "delogo";
+  document.getElementById("blur-strength").value = bs.blur_strength ?? (isStretch ? 12 : 18);
+  document.getElementById("blur-strength-val").textContent = Math.round(bs.blur_strength ?? (isStretch ? 12 : 18));
+  document.getElementById("blur-tint").value = (bs.tint_opacity ?? 0).toFixed(2);
+  document.getElementById("blur-tint-val").textContent = Math.round((bs.tint_opacity ?? 0) * 100);
+  document.getElementById("blur-w").value = Math.round(bs.w_pct ?? 68);
+  document.getElementById("blur-w-val").textContent = Math.round(bs.w_pct ?? 68);
+  document.getElementById("blur-h").value = Math.round(bs.h_pct ?? 10);
+  document.getElementById("blur-h-val").textContent = Math.round(bs.h_pct ?? 10);
   document.getElementById("blur-x").value = Math.round(bs.x_pct ?? 50);
   document.getElementById("blur-x-val").textContent = Math.round(bs.x_pct ?? 50);
-  document.getElementById("blur-y").value = Math.round(bs.y_pct ?? 84);
-  document.getElementById("blur-y-val").textContent = Math.round(bs.y_pct ?? 84);
+  document.getElementById("blur-y").value = Math.round(bs.y_pct ?? 87);
+  document.getElementById("blur-y-val").textContent = Math.round(bs.y_pct ?? 87);
   document.getElementById("blur-start").value = bs.start_sec ?? 0;
   document.getElementById("blur-end").value = bs.end_sec ?? 0;
+  const extraBox = document.getElementById("blur-extra-controls");
+  if (extraBox) extraBox.classList.toggle("hidden", isDelogo);
 }
 
 function renderBlurInspector() {
   const listEl = document.getElementById("blur-shapes-list");
   const editorBox = document.getElementById("blur-editor-box");
+  const focusBlurBtn = document.getElementById("btn-focus-blur");
+  const bakeBtn = document.getElementById("btn-bake-delogo");
   if (!listEl || !editorBox) return;
 
   const shapes = state.blurShapes || [];
+  if (focusBlurBtn) focusBlurBtn.classList.toggle("hidden", shapes.length === 0);
+  if (bakeBtn) bakeBtn.disabled = !shapes.some((s) => s.enabled !== false);
+
   listEl.innerHTML = "";
   if (shapes.length === 0) {
     const empty = document.createElement("div");
     empty.className = "small-muted";
     empty.style.padding = "4px 6px";
-    empty.textContent = "Chưa có khung Blur nào. Chọn mẫu bên trên để thêm.";
+    empty.textContent = "Chưa có vùng xóa sub nào. Bấm nút bên trên để thêm.";
     listEl.appendChild(empty);
     editorBox.classList.add("hidden");
     return;
@@ -649,18 +822,31 @@ function renderBlurShapesOverlay() {
     if (t < s || (e > s && e > 0 && t > e)) return;
 
     const box = document.createElement("div");
-    const shapeClass = `shape-${bs.shape || "rounded"}`;
+    const shapeType = bs.shape || "rounded";
+    const isDelogoLike = shapeType === "delogo" || shapeType === "stretch";
+    const shapeClass = `shape-${shapeType}`;
     const isActive = idx === state.selectedBlurIdx;
     box.className = `blur-shape-box ${shapeClass}${isActive ? " active-blur-shape" : ""}`;
     box.style.left = `${bs.x_pct}%`;
     box.style.top = `${bs.y_pct}%`;
     box.style.width = `${bs.w_pct}%`;
     box.style.height = `${bs.h_pct}%`;
-    const cssBlur = Math.max(2, Math.round((bs.blur_strength || 18) * 0.45));
-    box.style.backdropFilter = `blur(${cssBlur}px)`;
-    box.style.backgroundColor = `rgba(0, 0, 0, ${(bs.tint_opacity ?? 0.2).toFixed(2)})`;
 
-    // Drag move entire blur box
+    let liveCanvas = null;
+    if (isDelogoLike) {
+      box.style.backdropFilter = "none";
+      box.style.backgroundColor = "transparent";
+      liveCanvas = document.createElement("canvas");
+      liveCanvas.className = "delogo-live-canvas";
+      liveCanvas.dataset.shapeIdx = String(idx);
+      box.appendChild(liveCanvas);
+    } else {
+      const cssBlur = Math.max(2, Math.round((bs.blur_strength || 18) * 0.45));
+      box.style.backdropFilter = `blur(${cssBlur}px)`;
+      box.style.backgroundColor = `rgba(0, 0, 0, ${(bs.tint_opacity ?? 0.2).toFixed(2)})`;
+    }
+
+    // Drag move entire blur/delogo box
     box.addEventListener("pointerdown", (ev) => {
       if (ev.target.classList.contains("blur-resize-handle")) return;
       ev.preventDefault();
@@ -689,6 +875,7 @@ function renderBlurShapesOverlay() {
         box.style.left = `${bs.x_pct}%`;
         box.style.top = `${bs.y_pct}%`;
         syncBlurInputsToShape(bs);
+        if (liveCanvas) paintDelogoPreviewCanvas(liveCanvas, bs);
       };
       const onUp = () => {
         window.removeEventListener("pointermove", onMove);
@@ -752,6 +939,7 @@ function renderBlurShapesOverlay() {
           box.style.width = `${bs.w_pct}%`;
           box.style.height = `${bs.h_pct}%`;
           syncBlurInputsToShape(bs);
+          if (liveCanvas) paintDelogoPreviewCanvas(liveCanvas, bs);
         };
         const onUp = () => {
           window.removeEventListener("pointermove", onMove);
@@ -770,23 +958,27 @@ function renderBlurShapesOverlay() {
     });
 
     blurShapesLayer.appendChild(box);
+    if (liveCanvas) {
+      requestAnimationFrame(() => paintDelogoPreviewCanvas(liveCanvas, bs));
+    }
   });
 }
 
-async function addBlurShape(shape = "rounded") {
+async function addBlurShape(shape = "delogo") {
   pushUndoSnapshot();
   const n = (state.blurShapes || []).length;
-  const offset = (n % 4) * 4;
+  const isDelogoLike = shape === "delogo" || shape === "stretch";
+  const offset = (n % 4) * (isDelogoLike ? 6 : 4);
   const newShape = {
     id: `blur_${Date.now()}_${n}`,
     enabled: true,
     shape,
-    x_pct: Math.min(85, 50 + offset),
-    y_pct: Math.max(15, 84 - offset),
-    w_pct: shape === "ellipse" ? 18 : 32,
-    h_pct: shape === "ellipse" ? 18 : 12,
-    blur_strength: 18,
-    tint_opacity: 0.2,
+    x_pct: isDelogoLike ? 50 : Math.min(85, 50 + offset),
+    y_pct: Math.max(15, (isDelogoLike ? 87 : 84) - offset),
+    w_pct: shape === "ellipse" ? 18 : isDelogoLike ? 68 : 32,
+    h_pct: shape === "ellipse" ? 18 : isDelogoLike ? 10 : 12,
+    blur_strength: shape === "delogo" ? 0 : shape === "stretch" ? 12 : 18,
+    tint_opacity: isDelogoLike ? 0 : 0.2,
     start_sec: 0,
     end_sec: 0,
   };
@@ -799,7 +991,7 @@ async function addBlurShape(shape = "rounded") {
   renderMultiTrackTimeline();
   selectLayer("blur", true);
   await persistProjectMeta();
-  appendLog(`Đã thêm Shape Blur (${SHAPE_LABELS[shape] || shape}).`);
+  appendLog(`Đã thêm vùng xóa sub (${SHAPE_LABELS[shape] || shape}).`);
 }
 
 async function deleteSelectedBlurShape() {
@@ -813,14 +1005,38 @@ async function deleteSelectedBlurShape() {
   renderMultiTrackTimeline();
   syncSelectionUI(false);
   await persistProjectMeta();
-  appendLog("Đã xóa khung Shape Blur.");
+  appendLog("Đã xóa vùng xóa sub.");
 }
 
-document.getElementById("btn-quick-add-blur").addEventListener("click", () => addBlurShape("rounded"));
+document.getElementById("btn-quick-add-blur").addEventListener("click", () => addBlurShape("delogo"));
 document.querySelectorAll(".blur-add-btn").forEach((btn) => {
-  btn.addEventListener("click", () => addBlurShape(btn.dataset.blurShape || "rounded"));
+  btn.addEventListener("click", () => addBlurShape(btn.dataset.blurShape || "delogo"));
 });
 document.getElementById("btn-delete-blur").addEventListener("click", deleteSelectedBlurShape);
+
+document.getElementById("btn-bake-delogo")?.addEventListener("click", async () => {
+  if (!state.videoPath && !state.videoClips.length) {
+    return alert("Hãy nhập video trước!");
+  }
+  const activeShapes = (state.blurShapes || []).filter((b) => b.enabled !== false);
+  if (!activeShapes.length) {
+    return alert("Vui lòng thêm và bật ít nhất 1 vùng xóa sub trước!");
+  }
+  if (!(await bakeEditedVideoIfNeeded())) return;
+  try {
+    beginProgress("Đang xử lý xóa phụ đề cứng trực tiếp vào video...");
+    const resp = await invoke("apply_delogo_to_video", {
+      blurShapes: state.blurShapes,
+      useNvenc: document.getElementById("export-nvenc").checked,
+    });
+    applyProjectState(resp);
+    setProgress(100, 100, "Đã xóa phụ đề cứng khỏi video nguồn thành công!");
+    appendLog("Đã áp dụng xóa sub trực tiếp vào video nguồn.");
+  } catch (e) {
+    failProgress(`Lỗi xóa sub: ${e}`);
+    alert(`Lỗi xóa sub video: ${e}`);
+  }
+});
 
 let blurMetaSaveTimer = null;
 function scheduleBlurMetaSave() {
@@ -846,13 +1062,13 @@ function scheduleBlurMetaSave() {
     const bs = state.blurShapes[state.selectedBlurIdx];
     if (!bs) return;
     bs.enabled = document.getElementById("blur-enabled").checked;
-    bs.shape = document.getElementById("blur-shape-type").value || "rounded";
-    bs.blur_strength = parseInt(document.getElementById("blur-strength").value, 10) || 18;
+    bs.shape = document.getElementById("blur-shape-type").value || "delogo";
+    bs.blur_strength = parseInt(document.getElementById("blur-strength").value, 10) || (bs.shape === "delogo" ? 0 : 12);
     bs.tint_opacity = parseFloat(document.getElementById("blur-tint").value) || 0;
-    bs.w_pct = numVal("blur-w", 32);
-    bs.h_pct = numVal("blur-h", 12);
+    bs.w_pct = numVal("blur-w", 68);
+    bs.h_pct = numVal("blur-h", 10);
     bs.x_pct = numVal("blur-x", 50);
-    bs.y_pct = numVal("blur-y", 84);
+    bs.y_pct = numVal("blur-y", 87);
     bs.start_sec = Math.max(0, numVal("blur-start", 0));
     bs.end_sec = Math.max(0, numVal("blur-end", 0));
 
@@ -862,6 +1078,8 @@ function scheduleBlurMetaSave() {
     document.getElementById("blur-h-val").textContent = Math.round(bs.h_pct);
     document.getElementById("blur-x-val").textContent = Math.round(bs.x_pct);
     document.getElementById("blur-y-val").textContent = Math.round(bs.y_pct);
+    const extraBox = document.getElementById("blur-extra-controls");
+    if (extraBox) extraBox.classList.toggle("hidden", bs.shape === "delogo");
 
     renderBlurShapesOverlay();
     if (isCommit || id === "blur-enabled" || id === "blur-shape-type" || id === "blur-start" || id === "blur-end") {
@@ -915,21 +1133,25 @@ function updateLiveVolumes() {
   document.getElementById("vol-orig-val").textContent = origVol.toFixed(2);
   document.getElementById("vol-dub-val").textContent = dubVol.toFixed(2);
 
+  const tlTracks = window.editorStore?.project?.timeline?.tracks || [];
+  const mainTrackMuted = tlTracks.some((t) => t.kind === "main" && t.muted);
+  const voiceTrackMuted = tlTracks.some((t) => t.kind === "voice" && t.muted);
+
   const useSepBg = chkUseNoVocals.checked && Boolean(state.noVocalsPath);
   if (useSepBg) {
     videoEl.muted = true;
-    bgNoVocalsEl.volume = Math.min(1.0, Math.max(0.0, origVol));
+    bgNoVocalsEl.volume = mainTrackMuted ? 0.0 : Math.min(1.0, Math.max(0.0, origVol));
   } else {
-    videoEl.muted = false;
+    videoEl.muted = mainTrackMuted;
     bgNoVocalsEl.volume = 0.0;
     bgNoVocalsEl.pause();
   }
 
   if (chkSyncDub.checked && state.masterWavPath) {
-    if (!useSepBg) videoEl.volume = Math.min(1.0, Math.max(0.0, origVol));
-    dubAudioEl.volume = Math.min(1.0, Math.max(0.0, dubVol));
+    if (!useSepBg) videoEl.volume = mainTrackMuted ? 0.0 : Math.min(1.0, Math.max(0.0, origVol));
+    dubAudioEl.volume = voiceTrackMuted ? 0.0 : Math.min(1.0, Math.max(0.0, dubVol));
   } else {
-    if (!useSepBg) videoEl.volume = 1.0;
+    if (!useSepBg) videoEl.volume = mainTrackMuted ? 0.0 : 1.0;
     dubAudioEl.volume = 0.0;
   }
 }
@@ -1031,15 +1253,20 @@ videoEl.addEventListener("loadedmetadata", () => {
   fitVideoAspectFrame();
   updatePlayheadVisuals();
 });
+videoEl.addEventListener("loadeddata", () => {
+  refreshDelogoCanvases();
+});
 videoEl.addEventListener("play", () => {
   document.getElementById("btn-play-pause").textContent = "⏸";
   syncAuxAudio(dubAudioEl, chkSyncDub.checked && state.masterWavPath);
   syncAuxAudio(bgNoVocalsEl, chkUseNoVocals.checked && state.noVocalsPath);
+  startDelogoPlaybackLoop();
 });
 videoEl.addEventListener("pause", () => {
   document.getElementById("btn-play-pause").textContent = "▶";
   dubAudioEl.pause();
   bgNoVocalsEl.pause();
+  refreshDelogoCanvases();
 });
 videoEl.addEventListener("ended", () => {
   document.getElementById("btn-play-pause").textContent = "▶";
@@ -1059,6 +1286,7 @@ videoEl.addEventListener("seeked", () => {
     syncAuxAudio(dubAudioEl, chkSyncDub.checked && state.masterWavPath);
     syncAuxAudio(bgNoVocalsEl, chkUseNoVocals.checked && state.noVocalsPath);
   }
+  refreshDelogoCanvases();
 });
 videoEl.addEventListener("timeupdate", () => {
   if (state.pendingSeekSec !== null) return;
@@ -1151,9 +1379,13 @@ window.addEventListener("keydown", (e) => {
     e.preventDefault();
     popUndoSnapshot();
   } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") {
-    if (state.videoClips.length > 0) {
+    if (state.videoClips.length > 0 || window.nleUI?.timeline) {
       e.preventDefault();
-      splitVideoAtPlayhead();
+      if (window.nleUI?.timeline?.splitAtPlayheadSmart) {
+        window.nleUI.timeline.splitAtPlayheadSmart();
+      } else {
+        splitVideoAtPlayhead();
+      }
     }
   } else if (e.key === "[") {
     if (state.videoClips.length > 0) {
@@ -1186,10 +1418,12 @@ window.addEventListener("keydown", (e) => {
     }
   } else if (e.code === "ArrowLeft") {
     e.preventDefault();
-    seekAll((state.playheadSec || 0) - 2);
+    const step = e.shiftKey ? 1 / 30 : 1.0;
+    seekAll((state.playheadSec || 0) - step);
   } else if (e.code === "ArrowRight") {
     e.preventDefault();
-    seekAll((state.playheadSec || 0) + 2);
+    const step = e.shiftKey ? 1 / 30 : 1.0;
+    seekAll((state.playheadSec || 0) + step);
   }
 });
 
@@ -1354,12 +1588,39 @@ window.dubAppBridge = {
   getPlayheadSec: () => state.playheadSec || 0,
   seekTo: (sec) => seekAll(sec),
   setZoomPct: (pct) => setTimelineZoom(pct),
-  splitMainAtPlayhead: () => document.getElementById("btn-split-video")?.click(),
+  splitMainAtPlayhead: () => splitVideoAtPlayhead(),
+  selectLegacyVideoClip: (idx) => {
+    state.selectedVideoClipIdx = idx;
+    if (idx >= 0) clearCueSelections();
+    syncSelectionUI(false);
+  },
   selectLegacyCue: (idx) => {
     if (idx >= 0 && idx < state.segments.length) {
+      state.selectedVideoClipIdx = -1;
       state.selectedCueIdx = idx;
       syncSelectionUI(false);
       updateSubOverlayPreview();
+    }
+  },
+  selectLegacyCueById: (segId) => {
+    const idx = state.segments.findIndex((s) => s.id === segId);
+    if (idx >= 0) {
+      state.selectedVideoClipIdx = -1;
+      state.selectedCueIdx = idx;
+      syncSelectionUI(false);
+      updateSubOverlayPreview();
+    }
+  },
+  focusSubtitleRow: (segId) => {
+    const idx = state.segments.findIndex((s) => s.id === segId);
+    if (idx >= 0) {
+      selectCue(idx, false);
+      const row = document.getElementById(`srt-row-${segId}`);
+      if (row) {
+        row.scrollIntoView({ behavior: "smooth", block: "center" });
+        const ta = row.querySelector('textarea[data-field="trans"]');
+        if (ta) ta.focus();
+      }
     }
   },
   selectLegacyBlur: (id) => {
@@ -1368,7 +1629,20 @@ window.dubAppBridge = {
       state.selectedBlurIdx = idx;
       renderBlurInspector();
       renderBlurShapesOverlay();
+      selectLayer("blur", true);
     }
+  },
+  deleteSelectedVideoClip: () => deleteSelectedVideoClip(),
+  deleteLegacySelection: () => {
+    if (state.selectedVideoClipIdx >= 0) deleteSelectedVideoClip();
+    else if (hasAnyCueSelection()) deleteSelectedSegments();
+    else if (state.activeLayer === "blur" && state.selectedBlurIdx >= 0) deleteSelectedBlurShape();
+  },
+  onTrackToggleChange: () => {
+    updateLiveVolumes();
+    updateSubOverlayPreview();
+    renderBlurInspector();
+    renderBlurShapesOverlay();
   },
   applyLayeredChangesToLegacyState: (snap) => applyRestoredSnapshotToApp(snap),
   pickFile: (filters) => open({ multiple: false, filters }),
@@ -1432,7 +1706,6 @@ function wireCapCutExportButton(btn, commandName, labelTag) {
 }
 
 wireCapCutExportButton(document.getElementById("btn-send-to-capcut"), "export_to_capcut_draft", "");
-wireCapCutExportButton(document.getElementById("btn-send-to-capcut-slowdown"), "export_to_capcut_slowdown_draft", "Tua Chậm");
 
 async function persistProjectMeta() {
   try {
@@ -1852,35 +2125,6 @@ function syncSelectionUI(switchTab = false) {
       if (row) row.classList.add("active-row");
     }
   });
-
-  if (state.selectedCueIdx < 0 || state.selectedCueIdx >= state.segments.length) {
-    document.getElementById("cue-index-badge").textContent = count > 1 ? `Đã chọn ${count} câu` : "Chưa chọn câu";
-    document.getElementById("cue-start").value = "";
-    document.getElementById("cue-end").value = "";
-    document.getElementById("cue-orig").value = "";
-    document.getElementById("cue-trans").value = "";
-    document.getElementById("cue-meta-info").textContent = "Click hoặc kéo chuột quét trên Timeline để chọn & xóa nhiều câu.";
-    return;
-  }
-
-  const seg = state.segments[state.selectedCueIdx];
-  document.getElementById("cue-index-badge").textContent =
-    count > 1 ? `Câu #${seg.id} (+${count - 1} khác)` : `Câu #${seg.id} (${state.selectedCueIdx + 1}/${state.segments.length})`;
-  document.getElementById("cue-start").value = seg.start_sec.toFixed(2);
-  document.getElementById("cue-end").value = seg.end_sec.toFixed(2);
-  document.getElementById("cue-orig").value = seg.original_text || "";
-  document.getElementById("cue-trans").value = seg.translated_text || "";
-
-  if (seg.wav_path) {
-    const spd = seg.applied_speedup || 1.0;
-    document.getElementById("cue-meta-info").textContent = `WAV: ${(seg.final_dur || 0).toFixed(2)}s • Speedup: ${spd.toFixed(2)}x`;
-  } else {
-    document.getElementById("cue-meta-info").textContent = seg.hide_voice
-      ? "Đã xóa giọng đọc cho câu này (chỉ giữ phụ đề)."
-      : "Chưa render WAV cho câu này.";
-  }
-
-  if (switchTab) activateLeftTab("cue");
 }
 
 function selectCueOnTrack(idx, trackKind = "sub", switchTab = false) {
@@ -2151,78 +2395,19 @@ document.getElementById("btn-undo").addEventListener("click", popUndoSnapshot);
 document.getElementById("btn-redo")?.addEventListener("click", redoSnapshot);
 document.getElementById("btn-tl-select-all").addEventListener("click", selectAllSegments);
 document.getElementById("btn-toggle-link").addEventListener("click", toggleLinkSubVoice);
-document.getElementById("btn-tl-delete-selected").addEventListener("click", () => {
-  if (state.selectedVideoClipIdx >= 0) deleteSelectedVideoClip();
-  else if (hasAnyCueSelection()) deleteSelectedSegments();
-  else if (state.activeLayer === "blur" && state.selectedBlurIdx >= 0) deleteSelectedBlurShape();
+document.getElementById("btn-split-video").addEventListener("click", () => {
+  if (window.nleUI?.timeline?.splitAtPlayheadSmart) {
+    window.nleUI.timeline.splitAtPlayheadSmart();
+  } else {
+    splitVideoAtPlayhead();
+  }
 });
-document.getElementById("btn-split-video").addEventListener("click", splitVideoAtPlayhead);
 document.getElementById("btn-trim-start").addEventListener("click", trimVideoStartToPlayhead);
 document.getElementById("btn-trim-end").addEventListener("click", trimVideoEndFromPlayhead);
 document.getElementById("btn-move-clip-left").addEventListener("click", () => moveSelectedVideoClip(-1));
 document.getElementById("btn-move-clip-right").addEventListener("click", () => moveSelectedVideoClip(1));
 document.getElementById("btn-append-video").addEventListener("click", appendVideosToTimeline);
 document.getElementById("btn-bake-video").addEventListener("click", bakeEditedVideoIfNeeded);
-
-function bindCueEditorInputs() {
-  document.getElementById("cue-start").addEventListener("change", (e) => {
-    if (state.selectedCueIdx < 0) return;
-    state.segments[state.selectedCueIdx].start_sec = parseFloat(e.target.value) || 0;
-    renderMultiTrackTimeline();
-    renderSubtitleTable();
-    scheduleSyncSegments();
-  });
-  document.getElementById("cue-end").addEventListener("change", (e) => {
-    if (state.selectedCueIdx < 0) return;
-    state.segments[state.selectedCueIdx].end_sec = parseFloat(e.target.value) || 0;
-    renderMultiTrackTimeline();
-    renderSubtitleTable();
-    scheduleSyncSegments();
-  });
-  document.getElementById("cue-orig").addEventListener("input", (e) => {
-    if (state.selectedCueIdx < 0) return;
-    state.segments[state.selectedCueIdx].original_text = e.target.value;
-    updateSubOverlayPreview();
-    renderMultiTrackTimeline();
-    scheduleSyncSegments();
-  });
-  document.getElementById("cue-trans").addEventListener("input", (e) => {
-    if (state.selectedCueIdx < 0) return;
-    state.segments[state.selectedCueIdx].translated_text = e.target.value;
-    updateSubOverlayPreview();
-    renderMultiTrackTimeline();
-    scheduleSyncSegments();
-  });
-}
-bindCueEditorInputs();
-
-document.getElementById("cue-prev-btn").addEventListener("click", () => {
-  if (!state.segments.length) return;
-  const nextIdx = Math.max(0, state.selectedCueIdx <= 0 ? 0 : state.selectedCueIdx - 1);
-  selectCue(nextIdx, true);
-  seekAll(state.segments[nextIdx].start_sec + 0.02);
-});
-document.getElementById("cue-next-btn").addEventListener("click", () => {
-  if (!state.segments.length) return;
-  const nextIdx = Math.min(state.segments.length - 1, state.selectedCueIdx + 1);
-  selectCue(nextIdx, true);
-  seekAll(state.segments[nextIdx].start_sec + 0.02);
-});
-document.getElementById("btn-cue-audition").addEventListener("click", () => {
-  if (state.selectedCueIdx < 0) return alert("Hãy chọn 1 câu phụ đề trước!");
-  const seg = state.segments[state.selectedCueIdx];
-  if (!seg.wav_path) return alert("Câu này chưa được render WAV!");
-  lineAuditionEl.src = `${convertFileSrc(seg.wav_path)}?t=${Date.now()}`;
-  lineAuditionEl.play().catch(() => {});
-});
-document.getElementById("btn-cue-seek").addEventListener("click", () => {
-  if (state.selectedCueIdx < 0) return;
-  seekAll(state.segments[state.selectedCueIdx].start_sec + 0.02);
-});
-document.getElementById("btn-cue-render").addEventListener("click", async () => {
-  if (state.selectedCueIdx < 0) return alert("Hãy chọn 1 câu phụ đề trước!");
-  await handleRenderSingle(state.selectedCueIdx);
-});
 
 // Multi-Track CapCut Timeline + Zoom + Ruler Scrubbing
 function setTimelineZoom(pct) {
@@ -3096,7 +3281,7 @@ function buildOmniConfig() {
     language: document.getElementById("omni-language").value || "vi",
     base_speed: numVal("omni-speed", 1.0),
     max_speedup: numVal("omni-max-speed", 1.30),
-    sync_mode: document.getElementById("omni-sync-mode")?.value || "voice_speedup",
+    sync_mode: "voice_speedup",
     tts_engine: document.getElementById("omni-tts-engine")?.value || "omnivoice",
     num_step: parseInt(document.getElementById("omni-num-step").value, 10) || 18,
     batch_size: parseInt(document.getElementById("omni-batch-size").value, 10) || 4,

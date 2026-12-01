@@ -53,7 +53,18 @@ export class EditorStore {
     } catch (_) {}
 
     if (loaded && loaded.id === (legacyBundle.meta?.id || loaded.id)) {
-      this.project = loaded;
+      const tracks = loaded.timeline?.tracks || [];
+      const subTrack = tracks.find((t) => t.kind === "subtitle");
+      const maxBlurZ = tracks
+        .filter((t) => t.id.startsWith("trk_blur_") || t.id === "trk_sub_banner")
+        .reduce((m, t) => Math.max(m, Number(t.zIndex || 0)), 0);
+      if (subTrack && Number(subTrack.zIndex || 0) <= maxBlurZ) {
+        subTrack.zIndex = maxBlurZ + 1;
+        this.project = recomputeTimeline(loaded);
+        this.scheduleSave();
+      } else {
+        this.project = loaded;
+      }
     } else {
       this.project = migrateLegacyProjectToLayered(legacyBundle);
       this.scheduleSave();

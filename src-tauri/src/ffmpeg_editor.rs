@@ -320,6 +320,75 @@ fn cleanup_old_edited_videos(proj_dir: &Path, keep: &Path) {
     }
 }
 
+pub fn build_blur_shapes_filter_chain(
+    blur_mask_indices: &[(usize, Option<usize>, &BlurShapeConfig)],
+    probe: &MediaProbeInfo,
+    initial_v: &str,
+) -> (Vec<String>, String, bool) {
+    let mut filter_parts = Vec::new();
+    let mut current_v = initial_v.to_string();
+    let mut video_filtered = false;
+    let vw = probe.width.max(16);
+    let vh = probe.height.max(16);
+
+    for (k, mask_idx, bs) in blur_mask_indices {
+        let (bx, by, bw, bh) = compute_blur_box_geom(bs, probe.width, probe.height);
+        let shape = bs.shape.trim();
+        let enable_suffix = if bs.end_sec > bs.start_sec && bs.end_sec > 0.0 {
+            format!(
+                ":enable='between(t,{:.3},{:.3})'",
+                bs.start_sec.max(0.0),
+                bs.end_sec
+            )
+        } else {
+            String::new()
+        };
+
+        if shape == "delogo" {
+            // Clamp strictly inside [1..W-1, 1..H-1] so FFmpeg delogo has clean 1px border samples.
+            let dx = bx.max(1).min(vw.saturating_sub(3));
+            let dy = by.max(1).min(vh.saturating_sub(3));
+            let dw = bw.min(vw.saturating_sub(1).saturating_sub(dx)).max(2);
+            let dh = bh.min(vh.saturating_sub(1).saturating_sub(dy)).max(2);
+            filter_parts.push(format!(
+                "{current_v}delogo=x={dx}:y={dy}:w={dw}:h={dh}:show=0{enable_suffix}[v_bshape_{k}]"
+            ));
+        } else if shape == "stretch" {
+            // Sample clean 4px horizontal strips immediately above & below the subtitle box and stretch vertically.
+            let top_h = 4.min(by.max(1));
+            let top_y = by.saturating_sub(top_h);
+            let bot_y = (by + bh).min(vh.saturating_sub(1));
+            let bot_h = 4.min(vh.saturating_sub(bot_y).max(1));
+            let sigma = (bs.blur_strength as f32 / 8.0).clamp(0.5, 4.0);
+            filter_parts.push(format!(
+                "{current_v}split=3[vm_{k}][vtop_{k}][vbot_{k}];[vtop_{k}]crop={bw}:{top_h}:{bx}:{top_y}[st_{k}];[vbot_{k}]crop={bw}:{bot_h}:{bx}:{bot_y}[sb_{k}];[st_{k}][sb_{k}]vstack=inputs=2,scale={bw}:{bh}:flags=bilinear,gblur=sigma={sigma:.1}[vb_{k}];[vm_{k}][vb_{k}]overlay={bx}:{by}{enable_suffix}[v_bshape_{k}]"
+            ));
+        } else {
+            let blur_r = bs.blur_strength.clamp(2, 40).min((bw.min(bh) / 2).max(2));
+            let tint = bs.tint_opacity.clamp(0.0, 0.85);
+            let tint_chain = if tint > 0.01 {
+                format!(",drawbox=x=0:y=0:w=iw:h=ih:color=black@{tint:.2}:t=fill")
+            } else {
+                String::new()
+            };
+
+            if let Some(m_idx) = mask_idx {
+                filter_parts.push(format!(
+                    "{current_v}split=2[vm_{k}][vt_{k}];[vt_{k}]crop={bw}:{bh}:{bx}:{by},boxblur={blur_r}:2{tint_chain},format=rgba[vbc_{k}];[{m_idx}:v]format=gray[bmask_{k}];[vbc_{k}][bmask_{k}]alphamerge[vb_{k}];[vm_{k}][vb_{k}]overlay={bx}:{by}{enable_suffix}[v_bshape_{k}]"
+                ));
+            } else {
+                filter_parts.push(format!(
+                    "{current_v}split=2[vm_{k}][vt_{k}];[vt_{k}]crop={bw}:{bh}:{bx}:{by},boxblur={blur_r}:2{tint_chain}[vb_{k}];[vm_{k}][vb_{k}]overlay={bx}:{by}{enable_suffix}[v_bshape_{k}]"
+                ));
+            }
+        }
+        current_v = format!("[v_bshape_{k}]");
+        video_filtered = true;
+    }
+
+    (filter_parts, current_v, video_filtered)
+}
+
 pub fn compute_blur_box_geom(shape: &BlurShapeConfig, video_w: u32, video_h: u32) -> (u32, u32, u32, u32) {
     let vw = video_w.max(16);
     let vh = video_h.max(16);
@@ -474,7 +543,8 @@ pub fn build_export_filter_and_args(
                 continue;
             }
             let shape = bs.shape.trim();
-            let mask_idx = if shape != "rect" {
+            let needs_mask = !matches!(shape, "rect" | "delogo" | "stretch");
+            let mask_idx = if needs_mask {
                 args.push("-i".to_string());
                 args.push(format!("blur_mask_{i}.pgm"));
                 let idx = next_idx;
@@ -489,39 +559,11 @@ pub fn build_export_filter_and_args(
 
     let mut filter_parts = Vec::new();
     let mut current_v = "[0:v]".to_string();
-    let mut video_filtered = false;
-
-    for (k, mask_idx, bs) in &blur_mask_indices {
-        let (bx, by, bw, bh) = compute_blur_box_geom(bs, probe.width, probe.height);
-        let blur_r = bs.blur_strength.clamp(2, 40).min((bw.min(bh) / 2).max(2));
-        let tint = bs.tint_opacity.clamp(0.0, 0.85);
-        let tint_chain = if tint > 0.01 {
-            format!(",drawbox=x=0:y=0:w=iw:h=ih:color=black@{tint:.2}:t=fill")
-        } else {
-            String::new()
-        };
-        let enable_suffix = if bs.end_sec > bs.start_sec && bs.end_sec > 0.0 {
-            format!(
-                ":enable='between(t,{:.3},{:.3})'",
-                bs.start_sec.max(0.0),
-                bs.end_sec
-            )
-        } else {
-            String::new()
-        };
-
-        if let Some(m_idx) = mask_idx {
-            filter_parts.push(format!(
-                "{current_v}split=2[vm_{k}][vt_{k}];[vt_{k}]crop={bw}:{bh}:{bx}:{by},boxblur={blur_r}:2{tint_chain},format=rgba[vbc_{k}];[{m_idx}:v]format=gray[bmask_{k}];[vbc_{k}][bmask_{k}]alphamerge[vb_{k}];[vm_{k}][vb_{k}]overlay={bx}:{by}{enable_suffix}[v_bshape_{k}]"
-            ));
-        } else {
-            filter_parts.push(format!(
-                "{current_v}split=2[vm_{k}][vt_{k}];[vt_{k}]crop={bw}:{bh}:{bx}:{by},boxblur={blur_r}:2{tint_chain}[vb_{k}];[vm_{k}][vb_{k}]overlay={bx}:{by}{enable_suffix}[v_bshape_{k}]"
-            ));
-        }
-        current_v = format!("[v_bshape_{k}]");
-        video_filtered = true;
-    }
+    let (blur_parts, next_v, blur_filtered) =
+        build_blur_shapes_filter_chain(&blur_mask_indices, probe, &current_v);
+    filter_parts.extend(blur_parts);
+    current_v = next_v;
+    let mut video_filtered = blur_filtered;
 
     if let (Some(l_idx), Some(ref logo)) = (logo_idx, &cfg.logo) {
         let logo_w = ((probe.width as f32 * logo.scale_pct.clamp(2.0, 90.0) / 100.0).round() as u32)
@@ -558,11 +600,54 @@ pub fn build_export_filter_and_args(
     }
 
     if cfg.hardsub.enabled {
-        let want_blur = (cfg.hardsub.bg_mode == "blur" || cfg.hardsub.blur_under)
+        let bg_mode = cfg.hardsub.bg_mode.trim();
+        let is_delogo_bg = bg_mode == "delogo" || bg_mode == "stretch";
+        let want_blur = !is_delogo_bg
+            && (bg_mode == "blur" || cfg.hardsub.blur_under)
             && probe.width >= 64
             && probe.height >= 64;
 
-        if want_blur {
+        if is_delogo_bg && probe.width >= 64 && probe.height >= 64 {
+            let vw = probe.width.max(16);
+            let vh = probe.height.max(16);
+            let raw_bw = ((vw as f32 * cfg.hardsub.mask_w_pct.clamp(10.0, 98.0) / 100.0).round() as u32)
+                .clamp(32, vw);
+            let raw_bh = ((vh as f32 * cfg.hardsub.mask_h_pct.clamp(3.0, 40.0) / 100.0).round() as u32)
+                .clamp(16, vh);
+            let bw = ((raw_bw / 2) * 2).max(16).min(vw);
+            let bh = ((raw_bh / 2) * 2).max(16).min(vh);
+            let cx = (vw as f32 * cfg.hardsub.pos_x_pct.clamp(5.0, 95.0) / 100.0).round() as i32;
+            let cy = (vh as f32 * cfg.hardsub.pos_y_pct.clamp(5.0, 95.0) / 100.0).round() as i32;
+            let bx = (cx - (bw as i32 / 2)).clamp(0, (vw - bw) as i32) as u32;
+            let by = (cy - (bh as i32 / 2)).clamp(0, (vh - bh) as i32) as u32;
+            let enable_suffix = if cfg.hardsub.mask_always {
+                String::new()
+            } else if let Some(expr) = build_balanced_enable_expr(&cfg.segments, 0.30) {
+                format!(":enable='{expr}'")
+            } else {
+                String::new()
+            };
+
+            if bg_mode == "delogo" {
+                let dx = bx.max(1).min(vw.saturating_sub(3));
+                let dy = by.max(1).min(vh.saturating_sub(3));
+                let dw = bw.min(vw.saturating_sub(1).saturating_sub(dx)).max(2);
+                let dh = bh.min(vh.saturating_sub(1).saturating_sub(dy)).max(2);
+                filter_parts.push(format!(
+                    "{current_v}delogo=x={dx}:y={dy}:w={dw}:h={dh}:show=0{enable_suffix}[v_preass]"
+                ));
+            } else {
+                let top_h = 4.min(by.max(1));
+                let top_y = by.saturating_sub(top_h);
+                let bot_y = (by + bh).min(vh.saturating_sub(1));
+                let bot_h = 4.min(vh.saturating_sub(bot_y).max(1));
+                filter_parts.push(format!(
+                    "{current_v}split=3[v_main][v_st_top][v_st_bot];[v_st_top]crop={bw}:{top_h}:{bx}:{top_y}[st_top];[v_st_bot]crop={bw}:{bot_h}:{bx}:{bot_y}[st_bot];[st_top][st_bot]vstack=inputs=2,scale={bw}:{bh}:flags=bilinear,gblur=sigma=1.5[v_st_fill];[v_main][v_st_fill]overlay={bx}:{by}{enable_suffix}[v_preass]"
+                ));
+            }
+            current_v = "[v_preass]".to_string();
+            video_filtered = true;
+        } else if want_blur {
             let is_img = sub_img_idx.is_some();
             let pct_w = if is_img {
                 cfg.hardsub.mask_w_pct.max(cfg.hardsub.banner_scale_pct * 0.85)
@@ -802,7 +887,7 @@ where
 
     if probe.width >= 64 && probe.height >= 64 {
         for (i, bs) in cfg.blur_shapes.iter().enumerate() {
-            if !bs.enabled || bs.shape.trim() == "rect" {
+            if !bs.enabled || matches!(bs.shape.trim(), "rect" | "delogo" | "stretch") {
                 continue;
             }
             let (_, _, bw, bh) = compute_blur_box_geom(bs, probe.width, probe.height);
@@ -853,6 +938,125 @@ where
     }
 
     Ok(cfg.output_video_path.clone())
+}
+
+fn build_delogo_bake_args(
+    input_path: &Path,
+    output_path: &Path,
+    shapes: &[BlurShapeConfig],
+    probe: &MediaProbeInfo,
+    encoder: &str,
+) -> Result<Vec<String>> {
+    let mut args = vec![
+        "-y".to_string(),
+        "-v".to_string(),
+        "error".to_string(),
+        "-i".to_string(),
+        input_path.to_string_lossy().to_string(),
+    ];
+
+    let mut blur_mask_indices: Vec<(usize, Option<usize>, &BlurShapeConfig)> = Vec::new();
+    let mut next_idx = 1usize;
+    if probe.width >= 64 && probe.height >= 64 {
+        for (i, bs) in shapes.iter().enumerate() {
+            if !bs.enabled {
+                continue;
+            }
+            let shape = bs.shape.trim();
+            let needs_mask = !matches!(shape, "rect" | "delogo" | "stretch");
+            let mask_idx = if needs_mask {
+                args.push("-i".to_string());
+                args.push(format!("blur_mask_{i}.pgm"));
+                let idx = next_idx;
+                next_idx += 1;
+                Some(idx)
+            } else {
+                None
+            };
+            blur_mask_indices.push((i, mask_idx, bs));
+        }
+    }
+
+    let (filter_parts, current_v, video_filtered) =
+        build_blur_shapes_filter_chain(&blur_mask_indices, probe, "[0:v]");
+
+    if !video_filtered {
+        return Err(anyhow!("Chưa có vùng xóa sub/làm mờ nào được bật."));
+    }
+
+    args.push("-filter_complex".to_string());
+    args.push(filter_parts.join(";"));
+    args.push("-map".to_string());
+    args.push(current_v);
+    if probe.has_audio {
+        args.push("-map".to_string());
+        args.push("0:a:0".to_string());
+        args.push("-c:a".to_string());
+        args.push("copy".to_string());
+    }
+    append_video_encoder_args(&mut args, encoder);
+    args.extend([
+        "-movflags".to_string(),
+        "+faststart".to_string(),
+        "-progress".to_string(),
+        "pipe:1".to_string(),
+        output_path.to_string_lossy().to_string(),
+    ]);
+
+    Ok(args)
+}
+
+pub async fn apply_delogo_shapes_to_video<F>(
+    input_path: &Path,
+    output_path: &Path,
+    shapes: &[BlurShapeConfig],
+    use_nvenc: bool,
+    work_dir: &Path,
+    on_progress: F,
+) -> Result<MediaProbeInfo>
+where
+    F: Fn(ProgressEvent) + Send + Sync,
+{
+    tokio::fs::create_dir_all(work_dir).await?;
+    let probe = probe_media(input_path).await?;
+
+    if probe.width >= 64 && probe.height >= 64 {
+        for (i, bs) in shapes.iter().enumerate() {
+            if !bs.enabled || matches!(bs.shape.trim(), "rect" | "delogo" | "stretch") {
+                continue;
+            }
+            let (_, _, bw, bh) = compute_blur_box_geom(bs, probe.width, probe.height);
+            let pgm = generate_shape_alpha_pgm(bs.shape.trim(), bw, bh);
+            let mask_path = work_dir.join(format!("blur_mask_{i}.pgm"));
+            tokio::fs::write(&mask_path, &pgm).await?;
+        }
+    }
+
+    let primary_enc = if use_nvenc { "h264_nvenc" } else { "libx264" };
+    let args = build_delogo_bake_args(input_path, output_path, shapes, &probe, primary_enc)?;
+
+    on_progress(ProgressEvent {
+        stage: "delogo".to_string(),
+        done: 0,
+        total: 100,
+        message: format!("Đang áp dụng xóa sub vào video bằng {primary_enc}..."),
+    });
+
+    let res = run_ffmpeg_export_once(&args, work_dir, probe.duration_sec, &on_progress).await;
+    if res.is_err() && use_nvenc {
+        on_progress(ProgressEvent {
+            stage: "delogo".to_string(),
+            done: 0,
+            total: 100,
+            message: "NVENC không khả dụng, tự chuyển sang libx264...".to_string(),
+        });
+        let fallback_args = build_delogo_bake_args(input_path, output_path, shapes, &probe, "libx264")?;
+        run_ffmpeg_export_once(&fallback_args, work_dir, probe.duration_sec, &on_progress).await?;
+    } else {
+        res?;
+    }
+
+    probe_media(output_path).await
 }
 
 fn collect_sorted_thumbs(dir: &Path) -> Vec<String> {
@@ -1385,6 +1589,111 @@ mod tests {
         assert!(joined.contains("enable='between(t,1.000,5.000)'[v_bshape_0]"));
         assert!(joined.contains("alphamerge[vb_1];[vm_1][vb_1]overlay="));
         assert!(joined.contains("-map [v_bshape_1]"));
+    }
+
+    #[test]
+    fn test_delogo_and_stretch_filtergraph() {
+        let cfg = VideoExportConfig {
+            input_video_path: "D:/in.mp4".into(),
+            output_video_path: "D:/out_delogo.mp4".into(),
+            dub_wav_path: None,
+            bg_audio_path: None,
+            orig_audio_volume: 1.0,
+            dub_audio_volume: 1.0,
+            logo: None,
+            extra_audios: vec![],
+            hardsub: HardsubStyle {
+                enabled: false,
+                ..Default::default()
+            },
+            segments: vec![],
+            use_nvenc: false,
+            blur_shapes: vec![
+                BlurShapeConfig {
+                    id: "d0".into(),
+                    enabled: true,
+                    shape: "delogo".into(),
+                    x_pct: 50.0,
+                    y_pct: 95.0,
+                    w_pct: 90.0,
+                    h_pct: 12.0,
+                    blur_strength: 0,
+                    tint_opacity: 0.0,
+                    start_sec: 1.0,
+                    end_sec: 4.0,
+                },
+                BlurShapeConfig {
+                    id: "s1".into(),
+                    enabled: true,
+                    shape: "stretch".into(),
+                    x_pct: 50.0,
+                    y_pct: 85.0,
+                    w_pct: 68.0,
+                    h_pct: 10.0,
+                    blur_strength: 12,
+                    tint_opacity: 0.0,
+                    start_sec: 0.0,
+                    end_sec: 0.0,
+                },
+            ],
+        };
+        let probe = MediaProbeInfo {
+            duration_sec: 20.0,
+            width: 1920,
+            height: 1080,
+            has_audio: true,
+        };
+        let args = build_export_filter_and_args(&cfg, &probe, None, "libx264").unwrap();
+        let joined = args.join(" ");
+        assert!(!joined.contains(".pgm"));
+        assert!(joined.contains("delogo=x="));
+        assert!(joined.contains(":show=0:enable='between(t,1.000,4.000)'[v_bshape_0]"));
+        assert!(joined.contains("vstack=inputs=2,scale="));
+        assert!(joined.contains(":flags=bilinear,gblur=sigma=1.5[vb_1];[vm_1][vb_1]overlay="));
+        assert!(joined.contains("-map [v_bshape_1]"));
+    }
+
+    #[test]
+    fn test_hardsub_delogo_background_mode_before_ass() {
+        let mut hs = HardsubStyle::default();
+        hs.enabled = true;
+        hs.bg_mode = "delogo".into();
+        hs.mask_w_pct = 68.0;
+        hs.mask_h_pct = 8.0;
+        hs.mask_always = false;
+
+        let cfg = VideoExportConfig {
+            input_video_path: "D:/in.mp4".into(),
+            output_video_path: "D:/out_sub_delogo.mp4".into(),
+            dub_wav_path: None,
+            bg_audio_path: None,
+            orig_audio_volume: 1.0,
+            dub_audio_volume: 1.0,
+            logo: None,
+            extra_audios: vec![],
+            hardsub: hs,
+            segments: vec![SrtSegment {
+                id: 1,
+                start_sec: 1.0,
+                end_sec: 3.0,
+                original_text: "orig".into(),
+                translated_text: "vi".into(),
+                ..Default::default()
+            }],
+            use_nvenc: false,
+            blur_shapes: vec![],
+        };
+        let probe = MediaProbeInfo {
+            duration_sec: 10.0,
+            width: 1920,
+            height: 1080,
+            has_audio: true,
+        };
+        let args = build_export_filter_and_args(&cfg, &probe, Some("hardsub_temp.ass"), "libx264").unwrap();
+        let joined = args.join(" ");
+        assert!(joined.contains("delogo=x="));
+        assert!(joined.contains(":show=0:enable='between(t,1.000,3.000)'[v_preass]"));
+        assert!(joined.contains("[v_preass]ass='hardsub_temp.ass'[v_out]"));
     }
 
     #[test]

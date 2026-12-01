@@ -1509,47 +1509,64 @@ async fn export_to_capcut_draft(
 }
 
 #[tauri::command]
-async fn export_to_capcut_slowdown_draft(
+async fn apply_delogo_to_video(
     app: AppHandle,
     state: State<'_, AppState>,
-    mut request: capcut_exporter::CapCutExportRequest,
-) -> Result<capcut_exporter::CapCutExportResponse, String> {
-    let lines_dir = state.lines_dir();
-    let mut segs = request.segments.clone();
-    segs = tokio::task::spawn_blocking(move || {
-        timeline_audio::reconcile_segments_with_disk(&lines_dir, &mut segs);
-        timeline_audio::assign_elastic_voice_starts(&mut segs);
-        segs
-    })
-    .await
-    .map_err(|e| e.to_string())?;
-    request.segments = segs;
-    if request.master_wav_path.is_none() {
-        let master = state.master_dub_wav();
-        if master.is_file() {
-            request.master_wav_path = Some(master.to_string_lossy().to_string());
-        }
+    blur_shapes: Vec<models::BlurShapeConfig>,
+    use_nvenc: bool,
+) -> Result<ProjectStateResponse, String> {
+    let proj_dir = state.project_dir();
+    let id = state.active_id();
+    let mut meta = read_meta_sync(&proj_dir, &id);
+    let src_path = meta.video_path.trim().to_string();
+    if src_path.is_empty() || !Path::new(&src_path).is_file() {
+        return Err("Chưa có video nguồn hợp lệ để xóa sub.".to_string());
+    }
+    if !blur_shapes.iter().any(|b| b.enabled) {
+        return Err("Vui lòng thêm và bật ít nhất 1 khung xóa sub.".to_string());
     }
 
-    let resp = capcut_exporter::export_to_capcut_slowdown(request)
-        .await
-        .map_err(|e| e.to_string())?;
+    let out_path = proj_dir.join(format!("delogo_{}.mp4", now_ms()));
+    let work_dir = proj_dir.join("_delogo_work");
+    let app_prog = app.clone();
 
-    let msg = format!(
-        "Đã đẩy [Tua Chậm] sang CapCut: \"{}\" ({} câu voice, {} phụ đề) -> {}",
-        resp.draft_name, resp.voice_clips, resp.subtitle_cues, resp.draft_dir
-    );
-    let _ = app.emit("dub://log", msg);
-    let _ = app.emit(
-        "dub://progress",
-        ProgressEvent {
-            stage: "capcut_slowdown".to_string(),
-            done: 100,
-            total: 100,
-            message: format!("Đã đẩy [Tua Chậm] \"{}\" sang CapCut!", resp.draft_name),
+    let new_probe = ffmpeg_editor::apply_delogo_shapes_to_video(
+        Path::new(&src_path),
+        &out_path,
+        &blur_shapes,
+        use_nvenc,
+        &work_dir,
+        move |evt| {
+            let _ = app_prog.emit("dub://progress", evt);
         },
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let _ = tokio::fs::remove_dir_all(&work_dir).await;
+
+    let new_path_str = out_path.to_string_lossy().to_string();
+    meta.video_path = new_path_str.clone();
+    meta.probe = Some(new_probe.clone());
+    meta.blur_shapes.clear();
+    meta.video_clips = vec![VideoClipSegment {
+        id: format!("clip_{}", now_ms()),
+        source_path: new_path_str.clone(),
+        source_duration: new_probe.duration_sec,
+        trim_start: 0.0,
+        trim_end: new_probe.duration_sec,
+        width: new_probe.width,
+        height: new_probe.height,
+        has_audio: new_probe.has_audio,
+    }];
+    meta.updated_at_ms = now_ms();
+    write_meta_sync(&proj_dir, &meta);
+
+    let _ = app.emit(
+        "dub://log",
+        format!("Đã áp dụng xóa sub trực tiếp vào video: {new_path_str}"),
     );
-    Ok(resp)
+    load_project_state_inner(&proj_dir, &id).await
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -1594,7 +1611,7 @@ pub fn run() {
             append_native_export_chunk,
             finalize_native_export_video,
             export_to_capcut_draft,
-            export_to_capcut_slowdown_draft,
+            apply_delogo_to_video,
             workspace_optimizer::analyze_wav_peaks,
             workspace_optimizer::clean_workspace_junk,
         ])

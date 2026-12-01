@@ -1,0 +1,84 @@
+name: Release Windows EXE
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0)"
+        required: false
+        default: "v0.1.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Build Tauri Windows Release & NSIS Installer
+        run: npm run tauri build
+
+      - name: Package release assets
+        id: pkg
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch" -and "${{ inputs.tag }}") { "${{ inputs.tag }}" } elseif ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "v0.1.0" }
+          "tag_name=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+          New-Item -ItemType Directory -Force -Path "release_assets" | Out-Null
+
+          $nsisDir = "src-tauri/target/release/bundle/nsis"
+          $setupExe = Get-ChildItem -Path $nsisDir -Filter "*-setup.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($setupExe) {
+            Copy-Item $setupExe.FullName "release_assets/CKH-Studio-$tag-x64-setup.exe" -Force
+          } else {
+            Write-Warning "NSIS setup.exe not found in $nsisDir"
+          }
+
+          $mainExe = "src-tauri/target/release/ai_dubbing_studio.exe"
+          if (-not (Test-Path $mainExe)) {
+            throw "Missing built binary at $mainExe"
+          }
+          Copy-Item $mainExe "release_assets/CKH-Studio-$tag-x64.exe" -Force
+
+          $portableDir = "release_assets/_portable"
+          New-Item -ItemType Directory -Force -Path "$portableDir/sidecar" | Out-Null
+          Copy-Item $mainExe "$portableDir/CKH-Studio.exe" -Force
+          Copy-Item "sidecar/omnivoice_server.py" "$portableDir/sidecar/omnivoice_server.py" -Force
+          Compress-Archive -Path "$portableDir/*" -DestinationPath "release_assets/CKH-Studio-$tag-win-x64-portable.zip" -Force
+          Remove-Item -Recurse -Force $portableDir
+
+          Get-ChildItem "release_assets" | Format-Table Name, Length
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.pkg.outputs.tag_name }}
+          name: CKH Studio ${{ steps.pkg.outputs.tag_name }}
+          generate_release_notes: true
+          files: |
+            release_assets/*.exe
+            release_assets/*.zip

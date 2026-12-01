@@ -9,3 +9,6 @@ AI_Dubbing_Studio_Share.zip
 installer/*.exe
 *.old.exe
 *.old_*.exe
+__pycache__/
+*.pyc
+release_assets/

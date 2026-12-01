@@ -130,6 +130,47 @@ export function migrateLegacyProjectToLayered({
   const fullDur = Math.max(mainAcc, meta.probe?.duration_sec || 10, 3);
   let nextZ = 1;
 
+  // Blur / Delogo regions sit directly above the video, UNDER banner, logo, and Vietnamese subtitles
+  (meta.blur_shapes || []).forEach((bs, idx) => {
+    const startS = Math.max(0, bs.start_sec || 0);
+    const durS = bs.end_sec > startS && bs.end_sec > 0 ? bs.end_sec - startS : fullDur;
+    const isDelogo = bs.shape === "delogo" || bs.shape === "stretch";
+    tracks.push(
+      createTrack({
+        id: `trk_blur_${idx + 1}`,
+        kind: "effect",
+        name: `${isDelogo ? "Xóa Sub" : "Blur Che"} #${idx + 1}`,
+        zIndex: nextZ++,
+        hidden: bs.enabled === false,
+        segments: [
+          createEffectSegment({
+            id: bs.id || `fx_blur_${idx + 1}`,
+            type: "effect",
+            effectId: "blur-region",
+            name: `${isDelogo ? "Xóa Sub" : "Blur"} #${idx + 1}`,
+            start: startS,
+            duration: Math.max(0.2, durS),
+            applyTo: "below",
+            intensity: 100,
+            params: {
+              shape: bs.shape || "rounded",
+              x_pct: bs.x_pct ?? 50,
+              y_pct: bs.y_pct ?? 84,
+              w_pct: bs.w_pct ?? 32,
+              h_pct: bs.h_pct ?? 12,
+              blur_strength: bs.blur_strength ?? 18,
+              tint_opacity: bs.tint_opacity ?? 0.2,
+            },
+            extra: {
+              legacyBlurId: bs.id || `blur_${idx + 1}`,
+              fullSpanEndZero: !(bs.end_sec > startS && bs.end_sec > 0),
+            },
+          }),
+        ],
+      })
+    );
+  });
+
   // Image banner background under subtitles (if configured)
   if (hardsub && hardsub.enabled && hardsub.bg_mode === "image" && hardsub.bg_image_path) {
     tracks.push(
@@ -190,7 +231,7 @@ export function migrateLegacyProjectToLayered({
     );
   }
 
-  // Subtitle layer above stickers
+  // Subtitle layer sits at the TOP above Xóa Sub / Blur / Banner / Logo
   if (subSegs.length > 0) {
     tracks.push(
       createTrack({
@@ -202,46 +243,6 @@ export function migrateLegacyProjectToLayered({
       })
     );
   }
-
-  // Each Blur Shape becomes its own effect layer (matching "1 effect = 1 layer")
-  (meta.blur_shapes || []).forEach((bs, idx) => {
-    const startS = Math.max(0, bs.start_sec || 0);
-    const durS = bs.end_sec > startS && bs.end_sec > 0 ? bs.end_sec - startS : fullDur;
-    tracks.push(
-      createTrack({
-        id: `trk_blur_${idx + 1}`,
-        kind: "effect",
-        name: `Blur Che #${idx + 1}`,
-        zIndex: nextZ++,
-        hidden: bs.enabled === false,
-        segments: [
-          createEffectSegment({
-            id: bs.id || `fx_blur_${idx + 1}`,
-            type: "effect",
-            effectId: "blur-region",
-            name: `Blur #${idx + 1}`,
-            start: startS,
-            duration: Math.max(0.2, durS),
-            applyTo: "below",
-            intensity: 100,
-            params: {
-              shape: bs.shape || "rounded",
-              x_pct: bs.x_pct ?? 50,
-              y_pct: bs.y_pct ?? 84,
-              w_pct: bs.w_pct ?? 32,
-              h_pct: bs.h_pct ?? 12,
-              blur_strength: bs.blur_strength ?? 18,
-              tint_opacity: bs.tint_opacity ?? 0.2,
-            },
-            extra: {
-              legacyBlurId: bs.id || `blur_${idx + 1}`,
-              fullSpanEndZero: !(bs.end_sec > startS && bs.end_sec > 0),
-            },
-          }),
-        ],
-      })
-    );
-  });
 
   // Voice & Audio tracks below MAIN TRACK
   if (voiceSegs.length > 0) {

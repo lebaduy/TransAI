@@ -85,7 +85,7 @@ def _spell_acronym_vi(match: re.Match) -> str:
     return " ".join(_VI_LETTER_MAP.get(ch, ch) for ch in word)
 
 
-def _normalize_vi_tts(text: str) -> str:
+def _normalize_vi_tts(text: str, tts_engine: str = "omnivoice") -> str:
     text = re.sub(r"[*_#~`]+", " ", text)
     text = re.sub(r"[\[\]{}【】「」『』]", " ", text)
     text = re.sub(r"(?i)(^|(?<=[\s\d]))(BDK|BTK)\b", " viên hạ gục", text)
@@ -110,7 +110,11 @@ def _normalize_vi_tts(text: str) -> str:
     text = re.sub(r"(^|[\s(\[\"'])\+(\d+)", r"\1cộng \2", text)
     text = re.sub(r"(^|[\s(\[\"'])\.(\d+)", r"\1chấm \2", text)
     text = re.sub(r"(\d+)\.(\d+)", r"\1 chấm \2", text)
-    text = re.sub(r"(\d+),(\d+)", r"\1 phẩy \2", text)
+    if (tts_engine or "omnivoice").strip().lower() == "omnivoice":
+        text = re.sub(r"(\d+),(\d+)", r"\1 phảy \2", text)
+        text = re.sub(r"(?i)\bphẩy\b", "phảy", text)
+    else:
+        text = re.sub(r"(\d+),(\d+)", r"\1 phẩy \2", text)
     text = re.sub(r"(\d+)\s*%", r"\1 phần trăm", text)
     text = re.sub(r"(\d+)\s*[kK]\b", r"\1 nghìn", text)
     text = re.sub(r"(\d+)\s*ms\b", r"\1 mi li giây", text, flags=re.IGNORECASE)
@@ -123,7 +127,7 @@ def _normalize_vi_tts(text: str) -> str:
     return text
 
 
-def _clean_text(text: str, lang: str | None = "vi") -> str:
+def _clean_text(text: str, lang: str | None = "vi", tts_engine: str = "omnivoice") -> str:
     text = re.sub(r"<[^>]+>", "", text or "")
     text = re.sub(r"[\u200b-\u200f\ufeff]", "", text)
     text = (
@@ -138,7 +142,7 @@ def _clean_text(text: str, lang: str | None = "vi") -> str:
     if not cleaned:
         return ""
     if lang is None or lang.lower() in ("vi", "vie", "vietnamese"):
-        cleaned = _normalize_vi_tts(cleaned)
+        cleaned = _normalize_vi_tts(cleaned, tts_engine=tts_engine)
     elif lang != "raw" and cleaned[-1] not in ".!?…,:;":
         cleaned += "."
     return cleaned
@@ -1051,7 +1055,7 @@ def handle_render_batch(payload: dict) -> dict:
     raw_segments = payload.get("segments", [])
     valid_items = []
     for seg in raw_segments:
-        cleaned = _clean_text(seg.get("text", ""), lang=lang)
+        cleaned = _clean_text(seg.get("text", ""), lang=lang, tts_engine=tts_engine)
         if not cleaned:
             continue
         start_val = float(seg["start"])

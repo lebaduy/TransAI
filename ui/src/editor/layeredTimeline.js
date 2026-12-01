@@ -275,6 +275,11 @@ export class LayeredTimeline {
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
         if (this._marqueeEl) this._marqueeEl.classList.add("hidden");
+        if (!dragging) {
+          const fps = this.store.project?.timeline?.fps || 30;
+          const sec = snapToFrame(Math.max(0, startX / this._pxPerSec), fps);
+          this._seekTo(sec);
+        }
       };
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onUp);
@@ -308,9 +313,45 @@ export class LayeredTimeline {
       this.store.setSelectedSegments(ids);
     });
 
-    document.getElementById("btn-tl-delete-selected")?.addEventListener("click", () => {
-      this._deleteCurrentSelection();
+    document.getElementById("btn-tl-duplicate")?.addEventListener("click", () => {
+      const firstId = Array.from(this.store.selectedSegmentIds)[0];
+      if (firstId) this._runLayerAction("duplicate", firstId);
     });
+
+    document.getElementById("btn-tl-delete-selected")?.addEventListener("click", () => {
+      this.deleteCurrentSelectionOrLegacy();
+    });
+  }
+
+  splitAtPlayheadSmart() {
+    const firstId = Array.from(this.store.selectedSegmentIds)[0];
+    if (firstId) {
+      const found = this._findTrackBySegId(firstId);
+      if (found && !found.track.locked && found.track.kind !== "main") {
+        const t = this._getCurrentPlayhead();
+        if (t > found.seg.start + 0.15 && t < found.seg.start + found.seg.duration - 0.15) {
+          this._splitSegmentAtPlayhead(firstId);
+          return;
+        }
+      }
+    }
+    window.dubAppBridge?.splitMainAtPlayhead?.();
+  }
+
+  deleteCurrentSelectionOrLegacy() {
+    const ids = Array.from(this.store.selectedSegmentIds);
+    if (ids.length === 1) {
+      const found = this._findTrackBySegId(ids[0]);
+      if (found?.track?.kind === "main" && window.dubAppBridge?.deleteSelectedVideoClip) {
+        window.dubAppBridge.deleteSelectedVideoClip();
+        return;
+      }
+    }
+    if (ids.length > 0) {
+      this._deleteCurrentSelection();
+      return;
+    }
+    window.dubAppBridge?.deleteLegacySelection?.();
   }
 
   _updateToolbarStates() {
@@ -330,8 +371,11 @@ export class LayeredTimeline {
       link.classList.toggle("active-toggle", Boolean(tl?.linkageEnabled));
       link.classList.toggle("is-active", Boolean(tl?.linkageEnabled));
     }
+    const hasSel = this.store.selectedSegmentIds.size > 0;
+    const dupBtn = document.getElementById("btn-tl-duplicate");
+    if (dupBtn) dupBtn.disabled = !hasSel;
     const delBtn = document.getElementById("btn-tl-delete-selected");
-    if (delBtn && this.store.selectedSegmentIds.size > 0) {
+    if (delBtn && hasSel) {
       delBtn.disabled = false;
     }
   }
@@ -738,6 +782,8 @@ export class LayeredTimeline {
             const tr = draft.timeline.tracks.find((x) => x.id === track.id);
             if (tr) tr.hidden = !tr.hidden;
           }, "Ẩn/Hiện layer");
+          this._syncLegacyStateIfNeeded();
+          window.dubAppBridge?.onTrackToggleChange?.();
         }),
       );
     }
@@ -749,6 +795,7 @@ export class LayeredTimeline {
             const tr = draft.timeline.tracks.find((x) => x.id === track.id);
             if (tr) tr.muted = !tr.muted;
           }, "Tắt/bật tiếng track");
+          window.dubAppBridge?.onTrackToggleChange?.();
         }),
       );
     }
@@ -922,7 +969,10 @@ export class LayeredTimeline {
     el.addEventListener("dblclick", (ev) => {
       ev.stopPropagation();
       this.store.selectSegment(seg.id, false);
-      if (seg.type === "subtitle" || seg.type === "text") {
+      if (seg.type === "subtitle") {
+        const legacyId = seg.extra?.legacySegId ?? seg.legacySegId;
+        if (legacyId != null) window.dubAppBridge?.focusSubtitleRow?.(legacyId);
+      } else if (seg.type === "text") {
         window.dispatchEvent(new CustomEvent("dub:focus-layer-inspector", { detail: { segId: seg.id } }));
       }
     });
@@ -992,11 +1042,18 @@ export class LayeredTimeline {
     const toggle = ev.ctrlKey || ev.metaKey;
     this.store.selectSegment(seg.id, toggle);
 
-    // Sync selection hints to legacy Inspector if subtitle/blur
-    if (seg.extra?.legacyCueIdx != null && window.dubAppBridge?.selectLegacyCue) {
+    // Sync selection hints to legacy Inspector / Toolbar
+    if (track.kind === "main" && window.dubAppBridge?.selectLegacyVideoClip) {
+      const clipIdx = track.segments.findIndex((s) => s.id === seg.id);
+      if (clipIdx >= 0) window.dubAppBridge.selectLegacyVideoClip(clipIdx);
+    } else if ((seg.extra?.legacySegId != null || seg.legacySegId != null) && window.dubAppBridge?.selectLegacyCueById) {
+      window.dubAppBridge.selectLegacyCueById(seg.extra?.legacySegId ?? seg.legacySegId);
+    } else if (seg.extra?.legacyCueIdx != null && window.dubAppBridge?.selectLegacyCue) {
       window.dubAppBridge.selectLegacyCue(seg.extra.legacyCueIdx);
-    } else if (seg.extra?.legacyBlurId && window.dubAppBridge?.selectLegacyBlur) {
-      window.dubAppBridge.selectLegacyBlur(seg.extra.legacyBlurId);
+    } else if ((seg.extra?.legacyBlurId || seg.legacyBlurId) && window.dubAppBridge?.selectLegacyBlur) {
+      window.dubAppBridge.selectLegacyBlur(seg.extra?.legacyBlurId || seg.legacyBlurId);
+    } else if (window.dubAppBridge?.selectLegacyVideoClip) {
+      window.dubAppBridge.selectLegacyVideoClip(-1);
     }
 
     const startX = ev.clientX;

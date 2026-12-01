@@ -130,7 +130,7 @@ pub fn default_translation_rules_prompt() -> String {
         "1. SÁT ĐỘ DÀI GỐC (`target_words` / `dur_sec`): Dịch câu tiếng Việt có số từ KHỚP SÁT `target_words` (±1–2 từ, tốc độ ~4.2 âm tiết/giây), viết đúng 1 dòng gọn tối đa 48 ký tự. Không thêm từ đệm dài dòng gây trễ tiếng, cũng không dịch quá cụt.",
         "2. LIỀN MẠCH & ĐÚNG DẤU CÂU: Nếu 2 dòng nối tiếp nhau thuộc CÙNG 1 câu đang nói dở, dòng trước KHÔNG thêm dấu `.` hay `,` ở cuối và dòng sau bắt đầu bằng chữ thường. Khi sang câu mới hoặc ý mới, kết thúc câu trước bằng `.`/`?`/`!` và viết HOA chữ cái đầu câu mới.",
         "3. STYLE GARENA DELTA FORCE VN: Văn phong bình luận/game thủ FPS nhanh, máu lửa, tự nhiên (mở ngắm, bắn không ngắm, vẩy ngắm, hạ gục, kê góc, đẩy lên, giáp xịn, đạn vàng, rút lui, Đặc vụ). Dịch triệt để 100% sang tiếng Việt, tự sửa lỗi nghe nhầm tiếng Trung của Whisper (`点三买`/`点三百` -> `chấm 300`, `4BDK` -> `4 viên hạ gục`, `24万` -> `240 nghìn`, `驱干` -> `thân người`).",
-        "4. CHUẨN HÓA ĐỌC CHO OMNIVOICE: `.300` -> `chấm 300`, `.45` -> `chấm 45`, `5.56` -> `5 chấm 56`, `7.62` -> `7 chấm 62`, `0.1s` -> `0 phẩy 1 giây`, `30m` -> `30 mét`, `15%` -> `15 phần trăm`, `240k` -> `240 nghìn`, `+15` -> `cộng 15`, `ADS` -> `mở ngắm`, `Hipfire` -> `bắn không ngắm`.",
+        "4. CHUẨN HÓA ĐỌC CHO OMNIVOICE: `.300` -> `chấm 300`, `.45` -> `chấm 45`, `5.56` -> `5 chấm 56`, `7.62` -> `7 chấm 62`, `0.1s` -> `0 chấm 1 giây`, `30m` -> `30 mét`, `15%` -> `15 phần trăm`, `240k` -> `240 nghìn`, `+15` -> `cộng 15`, `ADS` -> `mở ngắm`, `Hipfire` -> `bắn không ngắm`.",
     ]
     .join("\n")
 }

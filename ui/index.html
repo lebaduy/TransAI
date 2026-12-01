@@ -177,13 +177,9 @@
                 <svg class="ui-icon" viewBox="0 0 16 16"><circle cx="8" cy="6.5" r="3"/><path d="M3.5 13.5a4.5 4.5 0 0 1 9 0"/></svg>
                 <span>Giọng</span>
               </button>
-              <button class="tab-btn" data-left-tab="cue" type="button">
-                <svg class="ui-icon" viewBox="0 0 16 16"><path d="M3 13l1.2-3.8L10.8 2.6a1.5 1.5 0 0 1 2.1 2.1L6.3 11.3z"/></svg>
-                <span>Sửa</span>
-              </button>
-              <button class="tab-btn" data-left-tab="slowdown" type="button">
-                <svg class="ui-icon" viewBox="0 0 16 16"><path d="M5 3.5l7.5 4.5L5 12.5z"/></svg>
-                <span>Xuất</span>
+              <button class="tab-btn" data-left-tab="delogo" type="button">
+                <svg class="ui-icon" viewBox="0 0 16 16"><path d="M2.5 11.5l5.8-5.8a1.6 1.6 0 0 1 2.3 0l2.4 2.4a1.6 1.6 0 0 1 0 2.3l-3.6 3.6H4.8z"/><path d="M2.5 14h11"/></svg>
+                <span>Xóa Sub</span>
               </button>
             </div>
 
@@ -326,23 +322,14 @@
                 <audio id="ref-preview-player" controls style="height:24px; width:100%;"></audio>
               </div>
               <div class="glass-card" style="padding:10px;display:flex;flex-direction:column;gap:7px;">
-                <div class="compact-row-2">
-                  <label>
-                    Model đọc
-                    <select id="omni-tts-engine">
-                      <option value="omnivoice" selected>OmniVoice</option>
-                      <option value="vieneu_tts">VieNeu-TTS (Tiếng Việt)</option>
-                      <option value="f5_tts">F5-TTS (Dự phòng)</option>
-                    </select>
-                  </label>
-                  <label>
-                    Khớp thời gian
-                    <select id="omni-sync-mode">
-                      <option value="voice_speedup" selected>1. Tăng tốc giọng</option>
-                      <option value="video_slowdown">2. Giảm tốc video</option>
-                    </select>
-                  </label>
-                </div>
+                <label>
+                  Model đọc
+                  <select id="omni-tts-engine">
+                    <option value="omnivoice" selected>OmniVoice</option>
+                    <option value="vieneu_tts">VieNeu-TTS (Tiếng Việt)</option>
+                    <option value="f5_tts">F5-TTS (Dự phòng)</option>
+                  </select>
+                </label>
                 <div class="btn-row">
                   <button id="btn-render-all" class="btn btn-primary" type="button" style="flex:1;">Đọc Tất Cả</button>
                   <button id="btn-render-missing" class="btn btn-secondary" type="button">Đọc Thiếu</button>
@@ -414,54 +401,58 @@
               </details>
             </div>
 
-            <!-- Left Tab 4: Sửa -->
-            <div id="left-tab-cue" class="tab-panel">
+            <!-- Left Tab 4: Xóa Sub Cứng (Delogo Trong Suốt / Kéo Pixel / Làm Mờ) -->
+            <div id="left-tab-delogo" class="tab-panel">
               <div class="glass-card" style="padding:10px;display:flex;flex-direction:column;gap:8px;">
-                <div class="cue-nav-row">
-                  <span id="cue-index-badge" class="pill pill-muted">Chưa chọn</span>
-                  <div class="btn-row">
-                    <button id="cue-prev-btn" class="btn btn-mini" type="button" title="Câu trước">◀</button>
-                    <button id="cue-next-btn" class="btn btn-mini" type="button" title="Câu sau">▶</button>
-                  </div>
+                <div style="font-weight:600;font-size:12px;">Xóa Phụ Đề Cứng (Trong Suốt)</div>
+                <div class="small-muted" style="line-height:1.35;">
+                  Kéo khung trực tiếp lên vùng chữ gốc trên màn hình Player.
+                </div>
+                <div class="btn-row">
+                  <button class="btn btn-primary blur-add-btn" data-blur-shape="delogo" type="button" style="flex:1;">+ Kéo biên trong suốt</button>
+                  <button class="btn btn-secondary blur-add-btn" data-blur-shape="stretch" type="button">+ Kéo dọc</button>
+                  <button class="btn btn-secondary blur-add-btn" data-blur-shape="rounded" type="button">+ Mờ</button>
+                </div>
+              </div>
+
+              <div id="blur-shapes-list" class="blur-shapes-list"></div>
+
+              <div id="blur-editor-box" class="glass-card hidden" style="padding:10px;display:flex;flex-direction:column;gap:8px;">
+                <div class="inspector-sec-title">
+                  <label class="checkbox-inline"><input id="blur-enabled" type="checkbox" checked />Bật vùng xóa</label>
+                  <button id="btn-delete-blur" class="btn btn-mini btn-danger-mini" type="button">Xóa</button>
+                </div>
+                <label>
+                  Kiểu xóa / che
+                  <select id="blur-shape-type">
+                    <option value="delogo">Kéo biên trong suốt (Delogo)</option>
+                    <option value="stretch">Kéo pixel dọc (Edge Stretch)</option>
+                    <option value="rounded">Làm mờ bo góc</option>
+                    <option value="rect">Làm mờ chữ nhật</option>
+                    <option value="feather">Làm mờ tán biên</option>
+                  </select>
+                </label>
+                <div class="compact-row-2">
+                  <label><span>Rộng (<span id="blur-w-val">68</span>%)</span><input id="blur-w" type="range" min="4" max="96" step="1" value="68" /></label>
+                  <label><span>Cao (<span id="blur-h-val">10</span>%)</span><input id="blur-h" type="range" min="4" max="96" step="1" value="10" /></label>
                 </div>
                 <div class="compact-row-2">
-                  <label>
-                    Bắt đầu (s)
-                    <input id="cue-start" type="number" step="0.1" min="0" />
-                  </label>
-                  <label>
-                    Kết thúc (s)
-                    <input id="cue-end" type="number" step="0.1" min="0" />
-                  </label>
+                  <label><span>Tâm X (<span id="blur-x-val">50</span>%)</span><input id="blur-x" type="range" min="2" max="98" step="1" value="50" /></label>
+                  <label><span>Tâm Y (<span id="blur-y-val">87</span>%)</span><input id="blur-y" type="range" min="2" max="98" step="1" value="87" /></label>
                 </div>
-                <label>
-                  Câu gốc
-                  <textarea id="cue-orig" rows="2" placeholder="Lời thoại gốc..."></textarea>
-                </label>
-                <label>
-                  Câu Tiếng Việt
-                  <textarea id="cue-trans" rows="3" placeholder="Sửa nhanh câu thoại..."></textarea>
-                </label>
-                <div class="btn-row">
-                  <button id="btn-cue-audition" class="btn btn-secondary" type="button">Nghe</button>
-                  <button id="btn-cue-seek" class="btn btn-secondary" type="button">Mốc</button>
-                  <button id="btn-cue-render" class="btn btn-primary" type="button" style="flex:1;">Đọc lại</button>
+                <div class="compact-row-2">
+                  <label>Hiện từ (s)<input id="blur-start" type="number" step="0.5" min="0" value="0" /></label>
+                  <label>Đến (s, 0=suốt)<input id="blur-end" type="number" step="0.5" min="0" value="0" /></label>
+                </div>
+                <div id="blur-extra-controls" class="compact-row-2">
+                  <label><span>Độ mượt (<span id="blur-strength-val">12</span>px)</span><input id="blur-strength" type="range" min="4" max="36" step="2" value="12" /></label>
+                  <label><span>Phủ tối (<span id="blur-tint-val">0</span>%)</span><input id="blur-tint" type="range" min="0" max="0.80" step="0.05" value="0" /></label>
                 </div>
               </div>
-              <div id="cue-meta-info" class="small-muted mono">Chọn câu ở bảng dưới để sửa.</div>
-            </div>
 
-            <!-- Left Tab 5: Xuất (Tua Chậm Video) -->
-            <div id="left-tab-slowdown" class="tab-panel">
-              <div class="glass-card" style="padding:12px;display:flex;flex-direction:column;gap:10px;">
-                <div style="font-weight:600;font-size:12px;">Tua Chậm Video Mượt → CapCut</div>
-                <div class="small-muted" style="line-height:1.45;">
-                  Giữ giọng AI 1.0x tự nhiên, tự động giảm tốc video mượt mà tại các câu dài.
-                </div>
-                <button id="btn-send-to-capcut-slowdown" class="btn btn-primary" type="button" style="width:100%;">
-                  Đẩy Tua Chậm → CapCut
-                </button>
-              </div>
+              <button id="btn-bake-delogo" class="btn btn-secondary" type="button" style="width:100%;" title="Ghi đè vùng xóa sub vào video nguồn để đẩy sang CapCut cũng sạch sub">
+                Áp dụng Xóa Sub vào Video
+              </button>
             </div>
           </div>
         </aside>
@@ -493,6 +484,7 @@
                 <div id="blur-shapes-layer" class="blur-shapes-layer"></div>
                 <img id="logo-preview-img" class="logo-overlay-preview hidden" alt="Logo" draggable="false" />
                 <img id="sub-banner-preview-img" class="sub-banner-preview hidden" alt="Banner Nền Sub" draggable="false" />
+                <canvas id="sub-delogo-bg-canvas" class="sub-delogo-bg-canvas hidden"></canvas>
                 <div id="sub-preview-overlay" class="sub-preview-overlay hidden"></div>
               </div>
             </div>
@@ -524,7 +516,7 @@
               <button id="btn-focus-text" class="layer-chip active" type="button">Chữ</button>
               <button id="btn-focus-banner" class="layer-chip hidden" type="button">Nền</button>
               <button id="btn-focus-logo" class="layer-chip hidden" type="button">Logo</button>
-              <button id="btn-focus-blur" class="layer-chip hidden" type="button">Blur</button>
+              <button id="btn-focus-blur" class="layer-chip hidden" type="button">Xóa Sub</button>
               <span id="preview-res-pill" class="pill pill-muted">Original</span>
             </div>
           </div>
@@ -538,7 +530,6 @@
             <button class="tab-btn hidden" data-right-tab="details" type="button">Details</button>
             <button class="tab-btn hidden" data-right-tab="layer" type="button">Layer/FX</button>
             <button class="tab-btn active" data-right-tab="style" type="button">Phụ Đề</button>
-            <button class="tab-btn hidden" data-right-tab="blur" type="button">Blur Che</button>
             <button class="tab-btn hidden" data-right-tab="logo" type="button">Logo</button>
             <button class="tab-btn" data-right-tab="audio" type="button">Âm Lượng</button>
           </div>
@@ -711,6 +702,8 @@
                   <span>Kiểu nền</span>
                   <select id="sub-bg-mode">
                     <option value="band" selected>Dải đen</option>
+                    <option value="delogo">Xóa chữ trong suốt (Delogo)</option>
+                    <option value="stretch">Kéo pixel dọc (Trong suốt)</option>
                     <option value="image">Ảnh Banner</option>
                     <option value="box">Hộp bo góc</option>
                     <option value="blur">Làm mờ</option>
@@ -740,52 +733,6 @@
               <div class="compact-row-2">
                 <label class="checkbox-inline"><input id="sub-mask-always" type="checkbox" />Hiện liên tục</label>
                 <label class="checkbox-inline"><input id="sub-blur-under" type="checkbox" />Mờ chữ gốc</label>
-              </div>
-            </div>
-          </div>
-
-          <!-- Right Tab 3: Blur Shapes -->
-          <div id="right-tab-blur" class="tab-panel">
-            <div class="inspector-section">
-              <div class="inspector-sec-title">Thêm Layer Blur Che Riêng Biệt</div>
-              <div class="blur-preset-grid">
-                <button class="btn btn-secondary blur-add-btn" data-blur-shape="rect" type="button">Chữ nhật</button>
-                <button class="btn btn-secondary blur-add-btn" data-blur-shape="rounded" type="button">Bo góc mềm</button>
-                <button class="btn btn-secondary blur-add-btn" data-blur-shape="ellipse" type="button">Elip / Tròn</button>
-                <button class="btn btn-secondary blur-add-btn" data-blur-shape="feather" type="button">Tán biên mượt</button>
-              </div>
-            </div>
-            <div class="section-subhead"><span>Danh sách Blur</span></div>
-            <div id="blur-shapes-list" class="blur-shapes-list"></div>
-            <div id="blur-editor-box" class="inspector-section hidden">
-              <div class="inspector-sec-title">
-                <label class="checkbox-inline"><input id="blur-enabled" type="checkbox" checked />Bật Layer</label>
-                <button id="btn-delete-blur" class="btn btn-mini btn-danger-mini" type="button">Xóa</button>
-              </div>
-              <label>
-                Kiểu Shape
-                <select id="blur-shape-type">
-                  <option value="rect">Hình chữ nhật</option>
-                  <option value="rounded">Bo góc mềm</option>
-                  <option value="ellipse">Hình Elip / Tròn</option>
-                  <option value="feather">Tán biên mượt</option>
-                </select>
-              </label>
-              <div class="form-grid">
-                <label><span>Độ mờ (<span id="blur-strength-val">18</span>px)</span><input id="blur-strength" type="range" min="4" max="36" step="2" value="18" /></label>
-                <label><span>Phủ tối (<span id="blur-tint-val">20</span>%)</span><input id="blur-tint" type="range" min="0" max="0.80" step="0.05" value="0.20" /></label>
-              </div>
-              <div class="form-grid">
-                <label><span>Rộng (<span id="blur-w-val">32</span>%)</span><input id="blur-w" type="range" min="4" max="96" step="1" value="32" /></label>
-                <label><span>Cao (<span id="blur-h-val">12</span>%)</span><input id="blur-h" type="range" min="4" max="96" step="1" value="12" /></label>
-              </div>
-              <div class="form-grid">
-                <label><span>Tâm X (<span id="blur-x-val">50</span>%)</span><input id="blur-x" type="range" min="2" max="98" step="1" value="50" /></label>
-                <label><span>Tâm Y (<span id="blur-y-val">84</span>%)</span><input id="blur-y" type="range" min="2" max="98" step="1" value="84" /></label>
-              </div>
-              <div class="form-grid">
-                <label>Hiện từ (s)<input id="blur-start" type="number" step="0.5" min="0" value="0" /></label>
-                <label>Đến (s, 0=suốt)<input id="blur-end" type="number" step="0.5" min="0" value="0" /></label>
               </div>
             </div>
           </div>
@@ -889,23 +836,24 @@
               <div class="tool-cluster">
                 <button id="btn-undo" class="btn-mini" type="button" title="Hoàn tác (Ctrl+Z)" disabled>↶</button>
                 <button id="btn-redo" class="btn-mini" type="button" title="Làm lại (Ctrl+Shift+Z)" disabled>↷</button>
-                <button id="btn-split-video" class="btn-mini hidden" type="button">✂ Tách</button>
-                <button id="btn-trim-start" class="btn-mini hidden" type="button">[</button>
-                <button id="btn-trim-end" class="btn-mini hidden" type="button">]</button>
+                <button id="btn-split-video" class="btn-mini" type="button" title="Tách clip tại kim đỏ (Ctrl+B)">✂ Tách</button>
+                <button id="btn-trim-start" class="btn-mini" type="button" title="Cắt bỏ phần đầu tới kim đỏ ([)">⇤</button>
+                <button id="btn-trim-end" class="btn-mini" type="button" title="Cắt bỏ phần cuối từ kim đỏ (])">⇥</button>
+                <button id="btn-tl-duplicate" class="btn-mini" type="button" title="Nhân bản mục đang chọn (Ctrl+D)" disabled>⧉</button>
                 <button id="btn-tl-delete-selected" class="btn-mini btn-danger-mini" type="button" title="Xóa chọn (Delete)" disabled>Xóa</button>
                 <button id="btn-tl-select-all" class="btn-mini" type="button" title="Chọn tất cả (Ctrl+A)">Chọn hết</button>
-                <button id="btn-append-video" class="btn-mini hidden" type="button">+ Video</button>
-                <button id="btn-move-clip-left" class="btn-mini hidden" type="button">◀</button>
-                <button id="btn-move-clip-right" class="btn-mini hidden" type="button">▶</button>
+                <button id="btn-append-video" class="btn-mini" type="button" title="Ghép thêm video vào cuối Timeline">+ Video</button>
+                <button id="btn-move-clip-left" class="btn-mini hidden" type="button" title="Đẩy đoạn video sang trái">◀</button>
+                <button id="btn-move-clip-right" class="btn-mini hidden" type="button" title="Đẩy đoạn video sang phải">▶</button>
                 <button id="btn-bake-video" class="btn-mini btn-warn-mini hidden" type="button">Áp dụng Cắt Ghép</button>
               </div>
 
               <div class="tool-cluster">
+                <button id="btn-tl-snap" class="btn-mini active-toggle is-active" type="button" title="Bật/tắt hít mốc thời gian (N)">Hút</button>
                 <button id="btn-toggle-link" class="btn-mini link-toggle-btn linked" type="button" title="Liên kết Sub &amp; OmniVoice (Ctrl+Shift+L)">
-                  <span id="link-toggle-label">Liên kết Sub/Voice</span>
+                  <span id="link-toggle-label">Liên kết</span>
                 </button>
                 <button id="btn-tl-magnet" class="btn-mini active-toggle hidden" type="button">Magnet</button>
-                <button id="btn-tl-snap" class="btn-mini active-toggle hidden" type="button">Snap</button>
                 <button id="btn-tl-linkage" class="btn-mini active-toggle hidden" type="button">Linkage</button>
               </div>
 
