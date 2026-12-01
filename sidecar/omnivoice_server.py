@@ -561,8 +561,8 @@ def _normalize_loudness(
     if peak > peak_ceiling:
         out = out * (peak_ceiling / peak)
 
-    fade_in = min(int(0.008 * sr), out.size // 4)
-    fade_out = min(int(0.018 * sr), out.size // 4)
+    fade_in = min(int(0.004 * sr), out.size // 8)
+    fade_out = min(int(0.008 * sr), out.size // 8)
     if fade_in > 0:
         ramp_in = 0.5 * (1.0 - np.cos(np.pi * np.linspace(0.0, 1.0, fade_in, dtype=np.float32)))
         out[:fade_in] *= ramp_in
@@ -573,7 +573,12 @@ def _normalize_loudness(
     return np.clip(out, -0.95, 0.95).astype(np.float32)
 
 
-def _validate_speech_audio(arr: np.ndarray, sr: int, norm_text: str) -> tuple[bool, str]:
+def _validate_speech_audio(
+    arr: np.ndarray,
+    sr: int,
+    norm_text: str,
+    speed: float = 1.0,
+) -> tuple[bool, str]:
     if arr is None or np.asarray(arr).size < 240:
         return False, "empty output"
     vec = np.atleast_1d(np.squeeze(np.asarray(arr, dtype=np.float32)))
@@ -583,7 +588,7 @@ def _validate_speech_audio(arr: np.ndarray, sr: int, norm_text: str) -> tuple[bo
     if peak < 0.015:
         return False, f"near-silent peak={peak:.4f}"
 
-    trimmed, _ = librosa.effects.trim(vec, top_db=42)
+    trimmed, _ = librosa.effects.trim(vec, top_db=50)
     if trimmed.size < 240:
         return False, "trimmed to silence"
     dur = trimmed.size / float(sr)
@@ -592,10 +597,11 @@ def _validate_speech_audio(arr: np.ndarray, sr: int, norm_text: str) -> tuple[bo
         return False, f"low active rms={active_rms:.4f}"
 
     wc = max(1, len((norm_text or "").split()))
-    min_dur = max(0.16, min(0.50, wc * 0.07))
+    spd = max(0.8, float(speed))
+    min_dur = max(0.18, wc * 0.10 / spd)
     max_dur = max(5.0, wc * 0.95 + 2.2)
     if dur < min_dur:
-        return False, f"clipped/too short ({dur:.2f}s < {min_dur:.2f}s for {wc} words)"
+        return False, f"possible dropped word ({dur:.2f}s < {min_dur:.2f}s for {wc} words)"
     if dur > max_dur:
         return False, f"hallucinated/too long ({dur:.2f}s > {max_dur:.2f}s for {wc} words)"
     return True, "ok"
@@ -609,14 +615,13 @@ def _prepare_clean_speech_array(raw_arr: np.ndarray, sr: int) -> tuple[np.ndarra
         neginf=0.0,
     )
     if arr.size >= 480:
-        _, idx = librosa.effects.trim(arr, top_db=46)
-        pad_head = int(0.025 * sr)
-        pad_tail = int(0.095 * sr)
-        start_i = max(0, int(idx[0]) - pad_head)
-        end_i = min(arr.size, int(idx[1]) + pad_tail)
+        # Trim leading/trailing silence right to the first and last voiced sample (0ms dead air)
+        # Do NOT cut internal pauses so quiet 1-syllable words are never clipped.
+        _, idx = librosa.effects.trim(arr, top_db=50)
+        start_i = max(0, int(idx[0]))
+        end_i = min(arr.size, int(idx[1]))
         if end_i - start_i >= 240:
             arr = arr[start_i:end_i]
-    arr = _compact_internal_pauses(arr, sr, max_pause_sec=0.24, silence_db=45.0)
     if arr.size < 240:
         arr = np.pad(arr, (0, 240 - arr.size), mode="constant")
     return arr, len(arr) / float(sr)
@@ -629,6 +634,7 @@ def _schedule_and_postprocess_batch(
     max_speedup: float,
     base_speed: float,
     sync_mode: str = "voice_speedup",
+    tts_engine: str = "omnivoice",
 ) -> dict[int, dict]:
     """
     Chronological Elastic Continuous Scheduler:
@@ -705,14 +711,18 @@ def _schedule_and_postprocess_batch(
                 voice_start = max(0.0, s_i - pulled_by)
 
             elastic_window = max(0.15, avail_end - voice_start)
+            native_spd = float(it.get("native_speed", 1.0))
             applied_factor = 1.0
-            if raw_dur > elastic_window and elastic_window > 0.15:
-                needed = raw_dur / elastic_window
-                if needed > 1.02:
-                    # Multi-pass Rubberband speedup; never drop or truncate words
-                    applied_factor = min(needed, max(eff_max_speed, 2.00))
-
-            predicted_dur = min(elastic_window, raw_dur / applied_factor)
+            if tts_engine == "f5_tts":
+                if raw_dur > elastic_window and elastic_window > 0.15:
+                    needed = raw_dur / elastic_window
+                    if needed > 1.02:
+                        applied_factor = min(needed, max(eff_max_speed, 2.00))
+                predicted_dur = min(elastic_window, raw_dur / applied_factor)
+            else:
+                # Native OmniVoice speed already rendered directly inside the model (no software stretch)
+                applied_factor = native_spd
+                predicted_dur = raw_dur
             prev_voice_end = voice_start + predicted_dur
 
         scheduled_plans.append((it, clean_arr, raw_dur, voice_start, pulled_by, applied_factor, elastic_window))
@@ -725,10 +735,11 @@ def _schedule_and_postprocess_batch(
         target_dur = max(0.15, e_i - s_i)
 
         arr = clean_arr
-        actual_factor = 1.0
-        if not is_slowdown_mode and factor > 1.03:
+        actual_factor = factor
+        if tts_engine == "f5_tts" and not is_slowdown_mode and factor > 1.03:
             arr = _time_stretch_ffmpeg(arr, sr, factor, out_dir, seg_id)
-            actual_factor = factor
+        elif tts_engine != "f5_tts":
+            actual_factor = float(it.get("native_speed", 1.0))
 
         arr = _normalize_loudness(arr, sr)
         final_dur = len(arr) / float(sr)
@@ -737,7 +748,7 @@ def _schedule_and_postprocess_batch(
 
         pull_note = f"KÉO SỚM -{pulled_by:.2f}s • " if pulled_by > 0.04 else ""
         spd_note = (
-            f"TUA NHẸ {actual_factor:.2f}x ({raw_dur:.2f}s -> {final_dur:.2f}s / khung {elastic_win:.2f}s)"
+            f"TUA GỐC {actual_factor:.2f}x ({final_dur:.2f}s / khung {elastic_win:.2f}s)"
             if actual_factor > 1.02
             else f"TỰ NHIÊN ({final_dur:.2f}s / sub {target_dur:.2f}s)"
         )
@@ -828,7 +839,7 @@ def _generate_chunk_safe(model, batch_items, vc_prompt, lang, base_speed: float,
     bsz = len(texts)
     langs = [lang] * bsz
     prompts = [vc_prompt] * bsz
-    speeds = [float(base_speed)] * bsz
+    speeds = [float(it.get("native_speed", base_speed)) for it in batch_items]
 
     def _run(sub_texts, sub_langs, sub_prompts, sub_speeds):
         with torch.inference_mode():
@@ -840,6 +851,8 @@ def _generate_chunk_safe(model, batch_items, vc_prompt, lang, base_speed: float,
                         voice_clone_prompt=sub_prompts,
                         speed=sub_speeds,
                         num_step=int(num_step),
+                        pad_duration=0.0,
+                        fade_duration=0.01,
                     )
             else:
                 outs = model.generate(
@@ -848,6 +861,8 @@ def _generate_chunk_safe(model, batch_items, vc_prompt, lang, base_speed: float,
                     voice_clone_prompt=sub_prompts,
                     speed=sub_speeds,
                     num_step=int(num_step),
+                    pad_duration=0.0,
+                    fade_duration=0.01,
                 )
         arrs = []
         for w in outs:
@@ -1012,6 +1027,33 @@ def handle_render_batch(payload: dict) -> dict:
         vc_prompt = get_voice_clone_prompt_locked(model, ref_audio_path, ref_text)
         sr = int(getattr(model, "sampling_rate", TARGET_SR) or TARGET_SR)
 
+        eff_max_speed = min(max(1.0, float(max_speedup)), 1.65)
+        is_slowdown_mode = sync_mode == "video_slowdown"
+        ref_txt_str = getattr(vc_prompt, "ref_text", "") or ""
+        ref_tok_len = int(vc_prompt.ref_audio_tokens.shape[-1]) if hasattr(vc_prompt, "ref_audio_tokens") else 0
+
+        for it in valid_items:
+            s_i = max(0.0, float(it["start"]))
+            e_i = max(s_i + 0.15, float(it["end"]))
+            nxt = float(it["next_start"]) if it.get("next_start") is not None else e_i
+            avail_win = max(0.25, max(e_i, nxt) - s_i - 0.02)
+            it["avail_win"] = avail_win
+            if is_slowdown_mode:
+                it["native_speed"] = float(base_speed)
+            else:
+                est_dur = 0.0
+                if getattr(model, "duration_estimator", None) is not None and ref_tok_len > 0:
+                    try:
+                        est_dur = float(model.duration_estimator.estimate_duration(it["clean_text"], ref_txt_str, ref_tok_len))
+                    except Exception:
+                        est_dur = 0.0
+                if est_dur <= 0.1:
+                    est_dur = max(0.35, len(it["clean_text"].split()) / 4.2)
+                if est_dur > avail_win:
+                    it["native_speed"] = round(min(eff_max_speed, max(float(base_speed), est_dur / avail_win)), 3)
+                else:
+                    it["native_speed"] = float(base_speed)
+
         raw_results = []
         done_infer = 0
         total_batches = max(1, len(batches))
@@ -1032,32 +1074,36 @@ def handle_render_batch(payload: dict) -> dict:
                 for it in batch_items:
                     try:
                         batch_arrs.extend(
-                            _generate_chunk_safe(model, [it], vc_prompt, lang, base_speed, num_step + 4)
+                            _generate_chunk_safe(model, [it], vc_prompt, lang, it.get("native_speed", base_speed), num_step + 4)
                         )
                     except Exception:
                         batch_arrs.append(np.zeros(int(sr * 0.25), dtype=np.float32))
 
             for it, arr in zip(batch_items, batch_arrs):
-                ok, reason = _validate_speech_audio(arr, sr, it["clean_text"])
+                cur_spd = float(it.get("native_speed", base_speed))
+                ok, reason = _validate_speech_audio(arr, sr, it["clean_text"], speed=cur_spd)
                 if not ok:
                     emit_log(
-                        f"Quality gate retry for #{it['id']} ({reason}): re-rendering solo..."
+                        f"Anti-drop retry for #{it['id']} ({reason}): re-rendering solo..."
                     )
                     best_arr = arr
                     for attempt, (step_try, spd_try) in enumerate(
-                        [(max(20, num_step + 4), base_speed), (24, 1.0)], start=1
+                        [(min(40, num_step + 8), max(0.95, cur_spd * 0.90)), (min(40, num_step + 10), 1.0)], start=1
                     ):
                         try:
+                            it_try = dict(it)
+                            it_try["native_speed"] = spd_try
                             retry_arrs = _generate_chunk_safe(
-                                model, [it], vc_prompt, lang, spd_try, step_try
+                                model, [it_try], vc_prompt, lang, spd_try, step_try
                             )
                             cand = retry_arrs[0]
                             cand_ok, cand_reason = _validate_speech_audio(
-                                cand, sr, it["clean_text"]
+                                cand, sr, it["clean_text"], speed=spd_try
                             )
                             if cand_ok:
                                 best_arr = cand
-                                emit_log(f"Quality gate recovered #{it['id']} on attempt {attempt}.")
+                                it["native_speed"] = spd_try
+                                emit_log(f"Anti-drop recovered #{it['id']} on attempt {attempt}.")
                                 break
                             if np.max(np.abs(np.nan_to_num(cand))) > np.max(np.abs(np.nan_to_num(best_arr))):
                                 best_arr = cand
@@ -1067,6 +1113,25 @@ def handle_render_batch(payload: dict) -> dict:
                         except Exception as rex:
                             emit_log(f"Retry attempt {attempt} error on #{it['id']}: {rex}")
                     arr = best_arr
+
+                # Native speed-fit pass inside OmniVoice if active speech still overflows avail_win
+                if not is_slowdown_mode:
+                    _, active_dur = _prepare_clean_speech_array(arr, sr)
+                    avail_w = float(it.get("avail_win", 2.0))
+                    cur_s = float(it.get("native_speed", base_speed))
+                    if active_dur > avail_w * 1.06 and cur_s < eff_max_speed - 0.03:
+                        retry_spd = round(min(eff_max_speed, cur_s * (active_dur / avail_w)), 3)
+                        try:
+                            it_spd = dict(it)
+                            it_spd["native_speed"] = retry_spd
+                            spd_arrs = _generate_chunk_safe(model, [it_spd], vc_prompt, lang, retry_spd, num_step)
+                            cand_s = spd_arrs[0]
+                            cand_ok, _ = _validate_speech_audio(cand_s, sr, it["clean_text"], speed=retry_spd)
+                            if cand_ok:
+                                arr = cand_s
+                                it["native_speed"] = retry_spd
+                        except Exception:
+                            pass
 
                 raw_results.append((it, arr))
             done_infer += len(batch_items)
@@ -1081,9 +1146,9 @@ def handle_render_batch(payload: dict) -> dict:
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
 
-    emit_progress(88, 100, "Đang lập lịch kéo nối giọng liên tục & chuẩn hóa Rubberband...")
+    emit_progress(88, 100, "Đang lập lịch kéo nối giọng liên tục...")
     results_by_id = _schedule_and_postprocess_batch(
-        raw_results, sr, out_dir, max_speedup, base_speed, sync_mode=sync_mode
+        raw_results, sr, out_dir, max_speedup, base_speed, sync_mode=sync_mode, tts_engine=tts_engine
     )
 
     ordered_results = [results_by_id[seg["id"]] for seg in valid_items if seg["id"] in results_by_id]
