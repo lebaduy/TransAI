@@ -362,30 +362,9 @@ def _time_stretch_ffmpeg(arr: np.ndarray, sr: int, factor: float, out_dir: str, 
     try:
         sf.write(tmp_in, arr, sr, subtype="PCM_16")
 
-        if _ffmpeg_has_rubberband():
+        if factor > 1.28 and _ffmpeg_has_rubberband():
             try:
-                if factor <= 1.50:
-                    # Single-pass rubberband with speech-optimized settings.
-                    # window=long gives smoother phase continuity; pitchscale=1.0 locks
-                    # formants; transients=smooth avoids plosive doubling.
-                    rb_filter = (
-                        f"rubberband=tempo={factor:.4f}"
-                        f":formant=preserved:transients=smooth"
-                        f":window=long:pitchscale=1.0"
-                    )
-                else:
-                    # Multi-pass: two gentle passes, e.g. 2.0x = 1.414x * 1.414x
-                    # This avoids rubberband's internal artefacts at extreme rates.
-                    import math
-                    pass1 = math.sqrt(factor)
-                    rb_filter = (
-                        f"rubberband=tempo={pass1:.4f}"
-                        f":formant=preserved:transients=smooth"
-                        f":window=long:pitchscale=1.0,"
-                        f"rubberband=tempo={pass1:.4f}"
-                        f":formant=preserved:transients=smooth"
-                        f":window=long:pitchscale=1.0"
-                    )
+                rb_filter = f"rubberband=tempo={factor:.4f}:formant=preserved:transients=crisp"
                 subprocess.run(
                     [
                         ffmpeg_bin, "-y", "-loglevel", "error",
@@ -403,7 +382,7 @@ def _time_stretch_ffmpeg(arr: np.ndarray, sr: int, factor: float, out_dir: str, 
             except Exception as rb_exc:
                 emit_log(f"Rubberband fallback to atempo for #{seg_id}: {rb_exc}")
 
-        # atempo fallback (no rubberband available)
+        # WSOLA atempo (warm, crisp consonants, never smears short syllables)
         filters = []
         rem = factor
         while rem > 2.0:
