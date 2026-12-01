@@ -240,48 +240,97 @@ def trim_reference_audio(
     start_sec: float = 0.0,
     end_sec: float = 7.5,
 ) -> dict:
-    if not audio_path or not os.path.isfile(audio_path):
+    raw_paths = [p.strip() for p in str(audio_path or "").split("|") if p.strip()]
+    valid_paths = [p for p in raw_paths if os.path.isfile(p)]
+    if not valid_paths:
         raise FileNotFoundError(f"Audio file not found: {audio_path}")
 
     os.makedirs(out_dir, exist_ok=True)
-    y_full, _ = librosa.load(audio_path, sr=TARGET_SR, mono=True)
-    total_dur = len(y_full) / float(TARGET_SR)
-    if total_dur < 1.5:
-        raise ValueError("Reference audio is too short (< 1.5s).")
-
-    if auto_trim:
-        _, idx = librosa.effects.trim(y_full, top_db=30)
-        start_sample = int(idx[0])
-        min_end = min(len(y_full), start_sample + int(5.5 * TARGET_SR))
-        max_end = min(len(y_full), start_sample + int(8.5 * TARGET_SR))
-        if max_end > min_end + 480:
-            segment = y_full[min_end:max_end]
-            rms = librosa.feature.rms(y=segment, frame_length=480, hop_length=240)[0]
-            end_sample = min_end + int(np.argmin(rms)) * 240
-        else:
-            end_sample = max_end
-    else:
-        s_val = max(0.0, float(start_sec))
-        e_val = min(total_dur, float(end_sec))
-        if e_val - s_val < 1.5 or e_val - s_val > 11.0:
-            raise ValueError("Manual trim window must be between 1.5s and 11.0s.")
-        start_sample = int(s_val * TARGET_SR)
-        end_sample = int(e_val * TARGET_SR)
-
-    y_cut = y_full[start_sample:end_sample]
     ref_clean = os.path.join(out_dir, "ref_clean.wav")
-    sf.write(ref_clean, y_cut, TARGET_SR, subtype="PCM_16")
-    dur = len(y_cut) / float(TARGET_SR)
-    msg = (
-        f"Đã cắt mẫu: {start_sample / TARGET_SR:.2f}s - {end_sample / TARGET_SR:.2f}s "
-        f"(Dài {dur:.2f}s / tổng {total_dur:.2f}s)"
-    )
+
+    if len(valid_paths) == 1:
+        single_p = valid_paths[0]
+        y_full, _ = librosa.load(single_p, sr=TARGET_SR, mono=True)
+        total_dur = len(y_full) / float(TARGET_SR)
+        if total_dur < 1.5:
+            raise ValueError("Reference audio is too short (< 1.5s).")
+
+        if auto_trim:
+            _, idx = librosa.effects.trim(y_full, top_db=30)
+            start_sample = int(idx[0])
+            min_end = min(len(y_full), start_sample + int(5.5 * TARGET_SR))
+            max_end = min(len(y_full), start_sample + int(8.5 * TARGET_SR))
+            if max_end > min_end + 480:
+                segment = y_full[min_end:max_end]
+                rms = librosa.feature.rms(y=segment, frame_length=480, hop_length=240)[0]
+                end_sample = min_end + int(np.argmin(rms)) * 240
+            else:
+                end_sample = max_end
+        else:
+            s_val = max(0.0, float(start_sec))
+            e_val = min(total_dur, float(end_sec))
+            if e_val - s_val < 1.5 or e_val - s_val > 11.0:
+                raise ValueError("Manual trim window must be between 1.5s and 11.0s.")
+            start_sample = int(s_val * TARGET_SR)
+            end_sample = int(e_val * TARGET_SR)
+
+        y_cut = y_full[start_sample:end_sample]
+        sf.write(ref_clean, y_cut, TARGET_SR, subtype="PCM_16")
+        dur = len(y_cut) / float(TARGET_SR)
+        msg = (
+            f"Đã cắt mẫu: {start_sample / TARGET_SR:.2f}s - {end_sample / TARGET_SR:.2f}s "
+            f"(Dài {dur:.2f}s / tổng {total_dur:.2f}s)"
+        )
+        emit_log(msg)
+        return {
+            "ok": True,
+            "ref_clean_path": ref_clean,
+            "duration_sec": round(dur, 3),
+            "total_duration_sec": round(total_dur, 3),
+            "message": msg,
+        }
+
+    # Multi-file reference merging: extract cleanest speech from each file, normalize RMS, stitch with 0.22s pause
+    per_clip_max = max(2.2, min(4.2, 11.0 / len(valid_paths)))
+    pause_arr = np.zeros(int(0.22 * TARGET_SR), dtype=np.float32)
+    merged_pieces = []
+    used_names = []
+    total_src_dur = 0.0
+
+    for p in valid_paths:
+        try:
+            y_full, _ = librosa.load(p, sr=TARGET_SR, mono=True)
+            total_src_dur += len(y_full) / float(TARGET_SR)
+            _, idx = librosa.effects.trim(y_full, top_db=34)
+            s_i = int(idx[0])
+            e_i = min(int(idx[1]), s_i + int(per_clip_max * TARGET_SR))
+            if e_i - s_i < int(0.6 * TARGET_SR):
+                continue
+            clip = y_full[s_i:e_i].astype(np.float32)
+            clip = _normalize_loudness(clip, TARGET_SR, target_rms=0.11, peak_ceiling=0.88)
+            if merged_pieces:
+                merged_pieces.append(pause_arr)
+            merged_pieces.append(clip)
+            used_names.append(os.path.basename(p))
+        except Exception as exc:
+            emit_log(f"Bỏ qua file mẫu lỗi {os.path.basename(p)}: {exc}")
+
+    if not merged_pieces:
+        raise ValueError("Không trích được giọng sạch từ các file mẫu đã chọn.")
+
+    y_merged = np.concatenate(merged_pieces).astype(np.float32)
+    max_samples = int(12.0 * TARGET_SR)
+    if y_merged.size > max_samples:
+        y_merged = y_merged[:max_samples]
+    sf.write(ref_clean, y_merged, TARGET_SR, subtype="PCM_16")
+    dur = len(y_merged) / float(TARGET_SR)
+    msg = f"Đã gộp {len(used_names)} file mẫu ({dur:.2f}s): {', '.join(used_names)}"
     emit_log(msg)
     return {
         "ok": True,
         "ref_clean_path": ref_clean,
         "duration_sec": round(dur, 3),
-        "total_duration_sec": round(total_dur, 3),
+        "total_duration_sec": round(total_src_dur, 3),
         "message": msg,
     }
 

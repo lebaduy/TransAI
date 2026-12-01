@@ -3044,11 +3044,27 @@ async function trimAndSaveReferenceVoice(rawPath) {
 
 document.getElementById("btn-pick-ref").addEventListener("click", async () => {
   const picked = await open({
-    multiple: false,
+    multiple: true,
     filters: [{ name: "Audio/Video", extensions: ["wav", "mp3", "m4a", "flac", "mp4"] }],
   });
-  if (!picked) return;
-  await trimAndSaveReferenceVoice(picked);
+  if (!picked || (Array.isArray(picked) && !picked.length)) return;
+  const joined = Array.isArray(picked) ? picked.join("|") : picked;
+  await trimAndSaveReferenceVoice(joined);
+});
+
+document.getElementById("btn-add-ref")?.addEventListener("click", async () => {
+  const picked = await open({
+    multiple: true,
+    filters: [{ name: "Audio/Video", extensions: ["wav", "mp3", "m4a", "flac", "mp4"] }],
+  });
+  if (!picked || (Array.isArray(picked) && !picked.length)) return;
+  const existing = (document.getElementById("ref-audio-path").value || "")
+    .split("|")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const incoming = Array.isArray(picked) ? picked : [picked];
+  const merged = [...new Set([...existing, ...incoming])];
+  await trimAndSaveReferenceVoice(merged.join("|"));
 });
 
 document.getElementById("btn-trim-ref").addEventListener("click", async () => {
