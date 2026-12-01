@@ -1,4 +1,5 @@
 :root {
+  color-scheme: dark;
   /* Liquid Glass (iOS-style) — monochrome + navy fill accent */
   --bg-app:         #05060b;
   --bg-panel:       rgba(18, 20, 28, 0.32);

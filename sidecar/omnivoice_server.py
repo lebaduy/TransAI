@@ -55,6 +55,8 @@ _omni_model = None
 _loaded_model_id = None
 _prompt_cache_key = None
 _prompt_cache_val = None
+_vieneu_model = None
+_vieneu_ref_cache = (None, None)
 _server_instance = None
 
 
@@ -151,12 +153,20 @@ def _vram_stats() -> tuple[float, float]:
 
 
 def unload_model_locked() -> dict:
-    global _omni_model, _loaded_model_id, _prompt_cache_key, _prompt_cache_val
+    global _omni_model, _loaded_model_id, _prompt_cache_key, _prompt_cache_val, _vieneu_model, _vieneu_ref_cache
     if _omni_model is not None:
         if getattr(_omni_model, "_asr_pipe", None) is not None:
             _omni_model._asr_pipe = None
         del _omni_model
         _omni_model = None
+    if _vieneu_model is not None:
+        try:
+            _vieneu_model.close()
+        except Exception:
+            pass
+        del _vieneu_model
+        _vieneu_model = None
+    _vieneu_ref_cache = (None, None)
     _loaded_model_id = None
     _prompt_cache_key = None
     _prompt_cache_val = None
@@ -714,7 +724,7 @@ def _schedule_and_postprocess_batch(
             elastic_window = max(0.15, avail_end - voice_start)
             native_spd = float(it.get("native_speed", 1.0))
             applied_factor = 1.0
-            if tts_engine == "f5_tts":
+            if tts_engine in ("f5_tts", "vieneu_tts"):
                 if raw_dur > elastic_window and elastic_window > 0.15:
                     needed = raw_dur / elastic_window
                     if needed > 1.02:
@@ -737,9 +747,9 @@ def _schedule_and_postprocess_batch(
 
         arr = clean_arr
         actual_factor = factor
-        if tts_engine == "f5_tts" and not is_slowdown_mode and factor > 1.03:
+        if tts_engine in ("f5_tts", "vieneu_tts") and not is_slowdown_mode and factor > 1.03:
             arr = _time_stretch_ffmpeg(arr, sr, factor, out_dir, seg_id)
-        elif tts_engine != "f5_tts":
+        elif tts_engine not in ("f5_tts", "vieneu_tts"):
             actual_factor = float(it.get("native_speed", 1.0))
 
         arr = _normalize_loudness(arr, sr)
@@ -969,6 +979,58 @@ def _generate_f5_tts_batch(
     return raw_results, sr
 
 
+def _ensure_vieneu_tts_locked():
+    global _vieneu_model
+    if _vieneu_model is not None:
+        return _vieneu_model
+    from vieneu import Vieneu
+
+    emit_log("Downloading/loading VieNeu-TTS v3 Turbo (Vietnamese voice cloning)...")
+    _vieneu_model = Vieneu(mode="v3turbo", device="auto", dtype="auto", backend="auto")
+    return _vieneu_model
+
+
+def _generate_vieneu_tts_batch(
+    items: list[dict],
+    ref_audio_path: str,
+    ref_text: str,
+    base_speed: float,
+) -> tuple[list[tuple[dict, np.ndarray]], int]:
+    global _vieneu_ref_cache
+    sr = TARGET_SR
+    abs_ref = os.path.abspath(ref_audio_path) if ref_audio_path else ""
+    if not abs_ref or not os.path.isfile(abs_ref):
+        raise FileNotFoundError(f"Reference audio not found: {ref_audio_path}")
+
+    with _model_lock:
+        tts = _ensure_vieneu_tts_locked()
+        out_sr = int(getattr(tts, "sample_rate", 48000) or 48000)
+        mtime = os.path.getmtime(abs_ref)
+        cache_key = (abs_ref, mtime)
+        if _vieneu_ref_cache[0] != cache_key or _vieneu_ref_cache[1] is None:
+            emit_log(f"VieNeu-TTS encoding reference {os.path.basename(abs_ref)}...")
+            ref_codes = tts.encode_reference(abs_ref, denoise=True)
+            _vieneu_ref_cache = (cache_key, ref_codes)
+        ref_codes = _vieneu_ref_cache[1]
+
+        raw_results = []
+        total = len(items)
+        for idx, it in enumerate(items, start=1):
+            wav = tts.infer(
+                text=it["clean_text"],
+                ref_audio=abs_ref,
+                denoise=True,
+            )
+            arr = np.nan_to_num(np.atleast_1d(np.squeeze(np.asarray(wav, dtype=np.float32))))
+            if out_sr != sr and arr.size >= 16:
+                arr = librosa.resample(arr, orig_sr=out_sr, target_sr=sr).astype(np.float32)
+            raw_results.append((it, arr))
+            if idx == total or idx % 3 == 0:
+                pct = 15 + int((idx / max(1, total)) * 70)
+                emit_progress(pct, 100, f"VieNeu-TTS: {idx}/{total} câu...")
+    return raw_results, sr
+
+
 def handle_render_batch(payload: dict) -> dict:
     t_start = time.time()
     ref_audio_path = payload["ref_audio_path"]
@@ -1018,6 +1080,9 @@ def handle_render_batch(payload: dict) -> dict:
     if tts_engine == "f5_tts":
         emit_progress(10, 100, "Đang nạp F5-TTS Tiếng Việt (clone giọng mẫu)...")
         raw_results, sr = _generate_f5_tts_batch(valid_items, ref_audio_path, ref_text, base_speed)
+    elif tts_engine == "vieneu_tts":
+        emit_progress(10, 100, "Đang nạp VieNeu-TTS v3 Turbo (clone giọng Việt)...")
+        raw_results, sr = _generate_vieneu_tts_batch(valid_items, ref_audio_path, ref_text, base_speed)
     else:
         sorted_items = sorted(valid_items, key=lambda x: len(x["clean_text"]), reverse=True)
         batches = _pack_length_similar_batches(sorted_items, batch_size)
