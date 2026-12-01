@@ -1,4 +1,5 @@
 @import url("./src/styles/tokens.css");
+@import url("./src/styles/fonts.css");
 
 * { box-sizing: border-box; }
 
@@ -72,7 +73,7 @@ html, body {
   height: 22px;
   border-radius: 5px;
   background: var(--accent);
-  color: #ffffff;
+  color: var(--accent-contrast, #09090c);
   font-weight: 700;
   font-size: 11px;
   display: inline-flex;
@@ -158,14 +159,14 @@ html, body {
 .btn-primary,
 .btn-accent {
   background: var(--accent);
-  border-color: var(--accent);
+  border-color: var(--accent-line);
   color: #09090c;
   font-weight: 600;
 }
 .btn-primary:hover:not(:disabled),
 .btn-accent:hover:not(:disabled) {
   background: var(--accent-hover);
-  border-color: var(--accent-hover);
+  border-color: var(--accent-line);
 }
 
 .btn-secondary {
@@ -176,12 +177,12 @@ html, body {
 
 .btn-warn {
   background: transparent;
-  border-color: var(--border-strong);
-  color: var(--accent);
+  border-color: rgba(255, 255, 255, 0.28);
+  color: var(--text-primary);
 }
 .btn-warn:hover:not(:disabled) {
   background: var(--accent-soft);
-  border-color: var(--accent);
+  border-color: var(--accent-line);
 }
 
 .btn-mini {
@@ -203,13 +204,13 @@ html, body {
 }
 .btn-mini:hover:not(:disabled) {
   background: var(--bg-hover);
-  border-color: var(--accent);
+  border-color: var(--accent-line);
 }
 .btn-mini:disabled { opacity: 0.4; cursor: not-allowed; }
 .btn-mini.active-toggle {
   background: var(--accent-soft);
-  border-color: var(--accent);
-  color: var(--accent);
+  border-color: var(--accent-line);
+  color: var(--text-primary);
 }
 
 .btn-danger-mini {
@@ -224,8 +225,8 @@ html, body {
 
 .btn-warn-mini {
   background: var(--accent-soft);
-  border-color: var(--accent);
-  color: var(--accent);
+  border-color: var(--accent-line);
+  color: var(--text-primary);
   font-weight: 600;
 }
 
@@ -248,7 +249,7 @@ html, body {
 .pill-accent {
   background: var(--accent-soft);
   border-color: rgba(20, 156, 235, 0.45);
-  color: var(--accent-hover);
+  color: var(--text-primary);
 }
 .hidden { display: none !important; }
 
@@ -308,8 +309,8 @@ html, body {
 }
 .cap-cat-btn:hover { color: var(--text-primary); background: var(--bg-hover); }
 .cap-cat-btn.active {
-  color: var(--accent);
-  border-bottom-color: var(--accent);
+  color: var(--text-primary);
+  border-bottom-color: var(--accent-line);
   background: var(--accent-soft);
 }
 .cap-cat-btn .ui-icon { width: 15px; height: 15px; }
@@ -360,7 +361,7 @@ html, body {
   transition: border-color 150ms var(--ease), transform 150ms var(--ease), background 150ms var(--ease);
 }
 .fx-card:hover {
-  border-color: var(--accent);
+  border-color: var(--accent-line);
   background: var(--bg-hover);
 }
 .fx-card-thumb {
@@ -400,7 +401,7 @@ html, body {
   border-radius: 4px;
   border: 1px solid var(--border-strong);
   background: rgba(18, 18, 21, 0.9);
-  color: var(--accent);
+  color: var(--text-primary);
   font-weight: 700;
   font-size: 13px;
   line-height: 1;
@@ -413,7 +414,7 @@ html, body {
 .fx-add-plus-btn:hover {
   background: var(--accent);
   color: #0a0a0c;
-  border-color: var(--accent);
+  border-color: var(--accent-line);
 }
 .fx-card-title {
   font-size: 11px;
@@ -452,7 +453,7 @@ html, body {
 .tab-btn:hover { color: var(--text-primary); }
 .tab-btn.active {
   color: var(--text-primary);
-  border-bottom-color: var(--accent);
+  border-bottom-color: var(--accent-line);
   background: transparent;
 }
 
@@ -480,7 +481,7 @@ html, body {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.1em;
@@ -660,7 +661,7 @@ input[type="color"] {
   box-shadow: inset 0 0 22px rgba(0, 0, 0, 0.45);
 }
 .blur-shape-box.active-blur-shape {
-  border: 1.5px solid var(--accent);
+  border: 1.5px solid var(--accent-line);
   box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.65);
 }
 
@@ -722,7 +723,7 @@ input[type="color"] {
 }
 
 .selected-layer {
-  outline: 1.5px dashed var(--accent);
+  outline: 1.5px dashed var(--accent-line);
   box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6);
 }
 
@@ -771,7 +772,7 @@ input[type="color"] {
 }
 .btn-play:hover {
   background: var(--accent);
-  border-color: var(--accent);
+  border-color: var(--accent-line);
   color: #0A0A0C;
 }
 
@@ -794,8 +795,8 @@ input[type="color"] {
 }
 .layer-chip.active {
   background: var(--accent-soft);
-  border-color: var(--accent);
-  color: var(--accent);
+  border-color: var(--accent-line);
+  color: var(--text-primary);
 }
 
 /* FORMS & SLIDERS */
@@ -806,7 +807,7 @@ label {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  font-size: 11px;
+  font-size: 11.5px;
   color: var(--text-secondary);
 }
 
@@ -822,12 +823,12 @@ input[type="text"], input[type="password"], input[type="number"], select, textar
 }
 input:focus, select:focus, textarea:focus {
   outline: none;
-  border-color: var(--accent);
+  border-color: var(--accent-line);
   box-shadow: 0 0 0 2px var(--accent-soft);
 }
 
 input[type="range"] {
-  accent-color: var(--accent);
+  accent-color: var(--text-primary);
   cursor: pointer;
   height: 4px;
 }
@@ -840,7 +841,7 @@ input[type="range"] {
   color: var(--text-primary);
   cursor: pointer;
 }
-input[type="checkbox"] { accent-color: var(--accent); cursor: pointer; }
+input[type="checkbox"] { accent-color: var(--text-primary); cursor: pointer; }
 
 .file-picker-row { display: flex; gap: 5px; }
 .file-picker-row input { flex: 1; min-width: 0; }
@@ -886,9 +887,9 @@ input[type="checkbox"] { accent-color: var(--accent); cursor: pointer; }
   color: var(--text-primary);
 }
 .blur-item-row.active {
-  border-color: var(--accent);
+  border-color: var(--accent-line);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--text-primary);
 }
 
 /* SUBTITLE TABLE PANEL */
@@ -959,7 +960,7 @@ input[type="checkbox"] { accent-color: var(--accent); cursor: pointer; }
 .link-toggle-btn.linked {
   background: var(--accent-soft);
   border-color: rgba(201, 169, 110, 0.5);
-  color: var(--accent);
+  color: var(--text-primary);
 }
 .link-toggle-btn.unlinked {
   background: rgba(181, 84, 74, 0.16);
@@ -1031,7 +1032,7 @@ input[type="checkbox"] { accent-color: var(--accent); cursor: pointer; }
 }
 .nle-track-header.is-selected {
   background: var(--bg-elevated);
-  border-left: 2px solid var(--accent);
+  border-left: 2px solid var(--accent-line);
 }
 .nle-track-header.is-hidden { opacity: 0.48; }
 
@@ -1069,7 +1070,7 @@ input[type="checkbox"] { accent-color: var(--accent); cursor: pointer; }
   font-size: 10px;
 }
 .nle-th-btn:hover { background: var(--bg-hover); color: var(--text-primary); }
-.nle-th-btn.active { color: var(--accent); }
+.nle-th-btn.active { color: var(--text-primary); }
 
 .nle-lanes-viewport {
   flex: 1;
@@ -1154,8 +1155,8 @@ input[type="checkbox"] { accent-color: var(--accent); cursor: pointer; }
 }
 .nle-seg:hover { border-color: rgba(255, 255, 255, 0.4); z-index: 5; }
 .nle-seg.is-selected {
-  outline: 1.5px solid var(--accent);
-  border-color: var(--accent);
+  outline: 1.5px solid var(--accent-line);
+  border-color: var(--accent-line);
   z-index: 7;
 }
 
@@ -1206,7 +1207,7 @@ input[type="checkbox"] { accent-color: var(--accent); cursor: pointer; }
   padding: 1px 4px;
   border-radius: 3px;
   background: rgba(0, 0, 0, 0.5);
-  color: var(--accent);
+  color: var(--text-primary);
 }
 
 .nle-seg-trim {
@@ -1252,7 +1253,7 @@ input[type="checkbox"] { accent-color: var(--accent); cursor: pointer; }
   bottom: 0;
   width: 1px;
   background: var(--accent);
-  box-shadow: 0 0 6px var(--accent);
+  box-shadow: 0 0 6px rgba(255, 255, 255, 0.55);
   z-index: 20;
   pointer-events: none;
 }
@@ -1263,7 +1264,7 @@ input[type="checkbox"] { accent-color: var(--accent); cursor: pointer; }
   right: 0;
   height: 2px;
   background: var(--accent);
-  box-shadow: 0 0 8px var(--accent);
+  box-shadow: 0 0 8px rgba(255, 255, 255, 0.55);
   z-index: 22;
   pointer-events: none;
 }
@@ -1271,7 +1272,7 @@ input[type="checkbox"] { accent-color: var(--accent); cursor: pointer; }
 .nle-marquee {
   position: absolute;
   background: var(--accent-soft);
-  border: 1px solid var(--accent);
+  border: 1px solid var(--accent-line);
   pointer-events: none;
   z-index: 25;
   border-radius: 3px;
@@ -1380,8 +1381,8 @@ input[type="checkbox"] { accent-color: var(--accent); cursor: pointer; }
 }
 
 .hidden { display: none !important; }
-.small-muted { font-size: 11px; color: var(--text-muted); }
-.small-accent { font-size: 11.5px; color: var(--accent); }
+.small-muted { font-size: 11.5px; color: var(--text-muted); }
+.small-accent { font-size: 11.5px; color: var(--text-primary); }
 .mono { font-family: var(--font-mono); }
 
 /* MODALS & POPOVERS */
@@ -1445,7 +1446,7 @@ input[type="checkbox"] { accent-color: var(--accent); cursor: pointer; }
   border: 1px solid var(--border);
 }
 .project-item-row.active-proj {
-  border-color: var(--accent);
+  border-color: var(--accent-line);
   background: var(--accent-soft);
 }
 .project-item-info { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1; }
@@ -1497,7 +1498,7 @@ input[type="checkbox"] { accent-color: var(--accent); cursor: pointer; }
   width: 100%;
 }
 .ws-menu-item:hover, .ws-menu-item-main:hover { background: var(--bg-hover); }
-.ws-menu-item.active, .ws-menu-custom-row.active .ws-menu-item-main { color: var(--accent); font-weight: 600; }
+.ws-menu-item.active, .ws-menu-custom-row.active .ws-menu-item-main { color: var(--text-primary); font-weight: 600; }
 .ws-menu-item.danger { color: #e59891; }
 .ws-menu-custom-row { display: flex; align-items: center; gap: 3px; }
 .ws-menu-custom-row .ws-menu-item-main { flex: 1; }
@@ -1530,9 +1531,9 @@ input[type="checkbox"] { accent-color: var(--accent); cursor: pointer; }
 .ws-window-check-row:hover { background: var(--bg-hover); }
 
 #btn-lock-layout.is-locked {
-  border-color: var(--accent);
+  border-color: var(--accent-line);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--text-primary);
 }
 
 .dock-workspace-host {
@@ -1620,7 +1621,7 @@ input[type="checkbox"] { accent-color: var(--accent); cursor: pointer; }
 .dock-tab:hover { color: var(--text-primary); }
 .dock-tab.active {
   color: var(--text-primary);
-  border-bottom-color: var(--accent);
+  border-bottom-color: var(--accent-line);
 }
 
 .dock-tab-close {
@@ -1666,7 +1667,7 @@ input[type="checkbox"] { accent-color: var(--accent); cursor: pointer; }
   pointer-events: none;
   z-index: 80;
   background: var(--accent-soft);
-  border: 1.5px solid var(--accent);
+  border: 1.5px solid var(--accent-line);
   border-radius: 6px;
   transition: left 0.07s ease, top 0.07s ease, width 0.07s ease, height 0.07s ease;
 }
@@ -1677,7 +1678,7 @@ input[type="checkbox"] { accent-color: var(--accent); cursor: pointer; }
   pointer-events: none;
   padding: 5px 12px;
   background: var(--bg-elevated);
-  border: 1px solid var(--accent);
+  border: 1px solid var(--accent-line);
   color: var(--text-primary);
   border-radius: var(--radius-sm);
   font-size: 11.5px;
@@ -1697,7 +1698,7 @@ input[type="checkbox"] { accent-color: var(--accent); cursor: pointer; }
   box-shadow: var(--shadow-float);
   overflow: hidden;
 }
-.dock-floating-window.focused { border-color: var(--accent); }
+.dock-floating-window.focused { border-color: var(--accent-line); }
 .dock-floating-header {
   height: 28px;
   min-height: 28px;
@@ -1722,7 +1723,7 @@ input[type="checkbox"] { accent-color: var(--accent); cursor: pointer; }
   background: linear-gradient(135deg, transparent 50%, var(--accent) 50%);
 }
 .dock-maximized-host { position: absolute; inset: 0; display: flex; z-index: 60; }
-.dock-maximized-card { border-color: var(--accent); }
+.dock-maximized-card { border-color: var(--accent-line); }
 
 .ws-dialog-card { width: min(440px, 92vw); display: flex; flex-direction: column; overflow: hidden; }
 .ws-dialog-body { padding: 14px; display: flex; flex-direction: column; gap: 10px; }
@@ -1738,7 +1739,7 @@ body,
   background:
     radial-gradient(620px 420px at 6% -2%, rgba(99, 102, 241, 0.22), transparent 62%),
     radial-gradient(520px 360px at 56% 18%, rgba(56, 189, 248, 0.12), transparent 60%),
-    radial-gradient(600px 380px at 94% 102%, rgba(245, 158, 11, 0.12), transparent 62%),
+    radial-gradient(600px 380px at 94% 102%, rgba(150, 170, 210, 0.10), transparent 62%),
     #08080b;
 }
 
@@ -1837,16 +1838,16 @@ body,
 
 .btn-primary,
 .btn-accent {
-  background: #ffffff;
-  border-color: #ffffff;
-  color: #09090c;
-  box-shadow: 0 2px 12px rgba(255, 255, 255, 0.16);
+  background: var(--accent);
+  border-color: var(--accent-line);
+  color: var(--accent-contrast, #09090c);
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.30);
 }
 .btn-primary:hover:not(:disabled),
 .btn-accent:hover:not(:disabled) {
-  background: #f4f4f5;
-  border-color: #f4f4f5;
-  box-shadow: 0 4px 18px rgba(255, 255, 255, 0.28);
+  background: var(--accent-hover);
+  border-color: var(--accent-line);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.40);
 }
 
 .btn-secondary {
@@ -1949,11 +1950,11 @@ body,
   gap: 6px;
 }
 .right-inspector .inspector-sec-title {
-  font-size: 10px;
+  font-size: 11px;
   letter-spacing: 0.07em;
 }
 .right-inspector label {
-  font-size: 11px;
+  font-size: 11.5px;
   gap: 3px;
 }
 .tabs-figma-5 .tab-btn::after {
@@ -2057,7 +2058,9 @@ input[type="range"]::-webkit-slider-thumb:hover {
 
 /* Center Player Stage */
 .preview-stage {
-  background: #050507;
+  background:
+    radial-gradient(120% 70% at 50% -10%, rgba(255, 255, 255, 0.07), transparent 62%),
+    #04050a !important;
 }
 .transport-bar {
   background: rgba(14, 14, 18, 0.72);
@@ -2066,11 +2069,11 @@ input[type="range"]::-webkit-slider-thumb:hover {
 
 /* Timeline Track Colors & Playhead */
 .nle-playhead {
-  background: #f59e0b;
-  box-shadow: 0 0 10px rgba(245, 158, 11, 0.55);
+  background: #ffffff;
+  box-shadow: 0 0 10px rgba(255, 255, 255, 0.45);
 }
 .nle-playhead-head {
-  border-top-color: #f59e0b;
+  border-top-color: #ffffff;
 }
 .nle-seg {
   border-radius: 6px;
@@ -2111,4 +2114,544 @@ input[type="range"]::-webkit-slider-thumb:hover {
 }
 label > span {
   white-space: nowrap;
+}
+
+/* ============================================================================
+   LIQUID GLASS v2 — monochrome glass + "logo light" bleeding through panels
+   Thêm 2026-12-01. Xoá block này là quay lại giao diện trước đó.
+   ============================================================================ */
+
+/* 1. Ambient light field phía sau lớp kính */
+html, body {
+  background: var(--bg-app);
+}
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(1150px 760px at 50% -22%, rgba(116, 76, 210, 0.055), transparent 74%),
+    radial-gradient(880px 680px at 2% -10%, rgba(98, 66, 196, 0.05), transparent 72%),
+    radial-gradient(820px 600px at 98% 2%, rgba(150, 92, 206, 0.035), transparent 72%),
+    radial-gradient(960px 640px at 50% 126%, rgba(70, 54, 140, 0.045), transparent 68%),
+    linear-gradient(165deg, #06060a 0%, #030305 54%, #040408 100%);
+}
+/* 2. Tia sáng từ logo chiếu xuyên qua mọi panel (specular beam) */
+.app-shell {
+  position: relative;
+  z-index: 1;
+  background: transparent;
+}
+
+/* 3. Bề mặt kính */
+.topbar {
+  background:
+    radial-gradient(460px 140px at 64px 50%, rgba(132, 100, 224, 0.035), transparent 78%),
+    linear-gradient(135deg, rgba(255, 255, 255, 0.075) 0%, rgba(255, 255, 255, 0.02) 24%, transparent 48%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.055), rgba(14, 14, 19, 0.34) 55%, rgba(7, 7, 11, 0.44));
+  -webkit-backdrop-filter: blur(36px) saturate(135%);
+  backdrop-filter: blur(36px) saturate(135%);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    inset 0 0 34px rgba(170, 155, 235, 0.03),
+    0 10px 30px rgba(0, 0, 0, 0.5);
+  border-radius: 14px;
+}
+.dock-tabset {
+  background:
+    radial-gradient(400px 280px at 0% 0%, rgba(128, 96, 220, 0.032), transparent 74%),
+    linear-gradient(135deg, rgba(255, 255, 255, 0.06) 0%, rgba(255, 255, 255, 0.015) 22%, transparent 44%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.045), rgba(13, 13, 18, 0.20) 42%, rgba(6, 6, 10, 0.30));
+  -webkit-backdrop-filter: blur(36px) saturate(135%);
+  backdrop-filter: blur(36px) saturate(135%);
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  border-radius: 14px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    inset 0 0 30px rgba(165, 150, 230, 0.028),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.02),
+    0 14px 38px rgba(0, 0, 0, 0.42);
+}
+.dock-tabbar {
+  background: rgba(255, 255, 255, 0.03);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.09);
+}
+/* Preview không nhận ánh sáng: panel đục hoàn toàn, không blur */
+.dock-tabset:has(#panel-root-preview) {
+  background: linear-gradient(160deg, rgba(18, 20, 28, 0.94), rgba(6, 8, 13, 0.97));
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.dock-tabset:has(#panel-root-preview) .preview-stage {
+  background: #04050a !important;
+}
+.panel-module-root,
+.left-dock,
+.preview-monitor,
+.right-inspector,
+.timeline-dock,
+.table-drawer,
+.log-panel-box {
+  background: transparent;
+}
+.timeline-dock {
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+/* 4. Nút kính */
+.btn,
+.btn-mini,
+.btn-secondary,
+.btn-icon {
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: var(--text-primary);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10);
+}
+.btn:hover:not(:disabled),
+.btn-mini:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.11);
+  border-color: rgba(255, 255, 255, 0.26);
+}
+.btn-primary,
+.btn-accent {
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.20), rgba(255, 255, 255, 0.02)),
+    var(--accent);
+  border: 1px solid rgba(255, 255, 255, 0.30);
+  color: #ffffff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 8px 22px rgba(0, 0, 0, 0.45);
+}
+.btn-primary:hover:not(:disabled),
+.btn-accent:hover:not(:disabled) {
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.26), rgba(255, 255, 255, 0.04)),
+    var(--accent-hover);
+  border-color: rgba(255, 255, 255, 0.42);
+}
+
+/* 5. Ô nhập kính */
+input[type="text"],
+input[type="password"],
+input[type="number"],
+select,
+textarea {
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 9px;
+  color: var(--text-primary);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+input[type="text"]:focus,
+input[type="password"]:focus,
+input[type="number"]:focus,
+select:focus,
+textarea:focus {
+  border-color: rgba(255, 255, 255, 0.45);
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.10);
+}
+
+/* 6. Thẻ / section kính */
+.inspector-section,
+.glass-card,
+.sub-box-panel,
+.info-box {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10);
+}
+
+/* 7. Chỉ báo & điểm nhấn: trắng, không màu */
+.tab-btn.active,
+.dock-tab.active {
+  border-bottom-color: #ffffff;
+}
+.nle-playhead {
+  background: #ffffff;
+  box-shadow: 0 0 10px rgba(255, 255, 255, 0.5);
+}
+.nle-playhead-cap,
+.nle-playhead:hover .nle-playhead-cap,
+.nle-playhead.active .nle-playhead-cap {
+  background: #ffffff;
+}
+.blur-resize-handle,
+.nle-seg-trim:hover {
+  background: #ffffff;
+}
+input[type="range"]::-webkit-slider-thumb {
+  background: #ffffff;
+  border-color: #0a0b10;
+}
+.progress-fill {
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.55), #ffffff);
+}
+
+/* 8. Trạng thái: bỏ chữ xanh/đỏ, dùng trắng */
+.pill-ok {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.16);
+}
+.pill-accent {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.07);
+  border-color: rgba(255, 255, 255, 0.22);
+}
+.timecode-readout {
+  color: #ffffff;
+}
+
+/* 9. Logo thuỷ tinh trắng + quầng sáng */
+.brand-monogram {
+  background: radial-gradient(circle at 32% 26%, rgba(129, 140, 248, 0.55), rgba(23, 22, 48, 0.92) 68%);
+  border: 1px solid rgba(129, 140, 248, 0.55);
+  color: #c7d2fe;
+  box-shadow: 0 0 20px rgba(99, 102, 241, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+.brand-monogram:hover {
+  transform: scale(1.06);
+  box-shadow: 0 0 30px rgba(99, 102, 241, 0.75), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+.brand-monogram svg {
+  filter: drop-shadow(0 0 4px rgba(129, 140, 248, 0.85));
+}
+
+/* 10. Dropdown & tooltip kính */
+.ws-dropdown-menu {
+  background: linear-gradient(160deg, rgba(34, 36, 46, 0.88), rgba(12, 14, 20, 0.92));
+  -webkit-backdrop-filter: blur(30px) saturate(180%);
+  backdrop-filter: blur(30px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.20), 0 18px 44px rgba(0, 0, 0, 0.72);
+}
+
+/* 11. 5-tab liquid segmented control (kiểu iOS) */
+.tabs-nav.tabs-figma-5 {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 4px;
+  padding: 5px;
+  margin: 6px 8px 2px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 16px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10), inset 0 -1px 0 rgba(0, 0, 0, 0.25);
+  overflow: visible;
+  -webkit-backdrop-filter: blur(22px) saturate(170%);
+  backdrop-filter: blur(22px) saturate(170%);
+}
+.tabs-figma-5 .tab-btn {
+  gap: 5px;
+  padding: 7px 3px 8px;
+  border-radius: 12px;
+  border: 1px solid transparent;
+  color: rgba(255, 255, 255, 0.58);
+  transition: background 240ms var(--ease), color 200ms var(--ease),
+              border-color 240ms var(--ease), box-shadow 260ms var(--ease),
+              transform 240ms var(--ease);
+}
+.tabs-figma-5 .tab-btn svg {
+  width: 26px;
+  height: 26px;
+  padding: 6px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: radial-gradient(circle at 32% 26%, rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0.02) 68%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  opacity: 0.8;
+  transition: transform 240ms var(--ease), opacity 200ms var(--ease),
+              border-color 200ms var(--ease), background 240ms var(--ease),
+              box-shadow 240ms var(--ease);
+}
+.tabs-figma-5 .tab-btn:hover {
+  color: rgba(255, 255, 255, 0.85);
+  background: rgba(255, 255, 255, 0.05);
+  border-color: rgba(255, 255, 255, 0.08);
+}
+.tabs-figma-5 .tab-btn:hover svg {
+  opacity: 1;
+  transform: translateY(-1px);
+}
+.tabs-figma-5 .tab-btn::after { display: none; }
+.tabs-figma-5 .tab-btn.active {
+  color: #ffffff;
+  font-weight: 600;
+  border-color: rgba(255, 255, 255, 0.16);
+  background:
+    radial-gradient(120% 90% at 50% 0%, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.05) 60%),
+    rgba(255, 255, 255, 0.045);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.32),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.25),
+    0 6px 14px rgba(0, 0, 0, 0.30);
+  transform: translateY(-1px);
+}
+.tabs-figma-5 .tab-btn.active svg {
+  opacity: 1;
+  border-radius: 50%;
+  border-color: rgba(199, 210, 254, 0.55);
+  background: radial-gradient(circle at 32% 24%, rgba(224, 231, 255, 0.55), rgba(129, 140, 248, 0.20) 70%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.40), 0 0 10px rgba(129, 140, 248, 0.35);
+}
+
+/* 12. Checkbox tròn kiểu iOS (thay ô vuông) */
+input[type="checkbox"] {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 15px;
+  height: 15px;
+  margin: 0 1px 0 0;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.30);
+  background: rgba(255, 255, 255, 0.06);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10);
+  cursor: pointer;
+  vertical-align: middle;
+  transition: background 200ms var(--ease), border-color 200ms var(--ease), box-shadow 200ms var(--ease);
+}
+input[type="checkbox"]:hover {
+  border-color: rgba(255, 255, 255, 0.55);
+}
+input[type="checkbox"]:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.15);
+}
+input[type="checkbox"]:checked {
+  border-color: #ffffff;
+  background: #ffffff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 8.4l2.6 2.6L12.2 5.4' fill='none' stroke='%230a0c12' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 10px 10px no-repeat;
+  box-shadow: 0 0 8px rgba(255, 255, 255, 0.30);
+}
+
+/* 13. Indicator trượt cho segmented control 5 tab (JS: src/ui/tabIndicator.js) */
+.tabs-nav.tabs-figma-5 {
+  position: relative;
+}
+.tabs-figma-5 .tab-indicator {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 0;
+  width: 0;
+  height: 0;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background:
+    radial-gradient(120% 90% at 50% 0%, rgba(255, 255, 255, 0.30), rgba(255, 255, 255, 0.07) 64%),
+    rgba(255, 255, 255, 0.055);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.50),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.30),
+    0 6px 16px rgba(0, 0, 0, 0.34),
+    0 0 22px rgba(150, 130, 230, 0.14);
+  -webkit-backdrop-filter: blur(10px) saturate(165%);
+  backdrop-filter: blur(10px) saturate(165%);
+  pointer-events: none;
+  opacity: 0;
+  transition:
+    transform 420ms cubic-bezier(0.32, 0.86, 0.12, 1),
+    width 320ms cubic-bezier(0.32, 0.86, 0.12, 1),
+    height 320ms cubic-bezier(0.32, 0.86, 0.12, 1),
+    opacity 220ms var(--ease);
+  will-change: transform, width, height;
+}
+.tabs-figma-5 .tab-indicator.ready {
+  opacity: 1;
+}
+.tabs-figma-5 .tab-btn {
+  position: relative;
+  z-index: 1;
+}
+/* Bỏ nền của tab active — viên kính do indicator đảm nhiệm */
+.tabs-figma-5 .tab-btn.active {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  transform: none;
+}
+/* 14. Đèn nền theo con trỏ (JS: src/ui/cursorGlow.js)
+   Dùng phần tử riêng + translate3d để không phải repaint gradient mỗi frame. */
+.cursor-glow {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 820px;
+  height: 820px;
+  z-index: 0;
+  pointer-events: none;
+  border-radius: 50%;
+  background: radial-gradient(circle at 50% 50%,
+    rgba(208, 198, 255, 0.085) 0%,
+    rgba(142, 114, 240, 0.07) 32%,
+    rgba(120, 96, 220, 0.03) 52%,
+    transparent 70%);
+  opacity: 0;
+  transition: opacity 480ms var(--ease);
+  will-change: transform;
+}
+body.cursor-lit .cursor-glow {
+  opacity: 1;
+}
+
+/* ============================================================================
+   16. GIẢM NHIỄU THỊ GIÁC — bớt hộp/viền, thống nhất nhịp
+   Xoá block này để quay lại giao diện trước.
+   ============================================================================ */
+
+/* a. Nút phụ: không viền cho tới khi hover (bớt "hộp" trên topbar) */
+.btn-secondary {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-secondary);
+}
+.btn-secondary:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.07);
+  border-color: rgba(255, 255, 255, 0.16);
+  color: var(--text-primary);
+}
+.btn-secondary:focus-visible {
+  outline: none;
+  border-color: rgba(255, 255, 255, 0.30);
+}
+
+/* b. Chip trạng thái: bỏ viền, chỉ còn nền mờ */
+.pill {
+  border-color: transparent;
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-secondary);
+}
+.pill-muted {
+  border-color: transparent;
+  background: rgba(255, 255, 255, 0.045);
+  color: var(--text-secondary);
+}
+.pill-ok,
+.pill-accent {
+  border-color: transparent;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-primary);
+}
+
+/* c. Inspector: bỏ khung card, ngăn cách bằng đường mảnh */
+.inspector-section {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  border-radius: 0;
+  padding: 13px 0;
+  gap: 9px;
+}
+.inspector-section + .inspector-section {
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+}
+.sub-box-panel {
+  background: rgba(255, 255, 255, 0.02);
+  border-color: transparent;
+  box-shadow: none;
+  border-radius: 10px;
+}
+
+/* c2. Khối trong panel trái: bỏ viền, chỉ còn nền rất nhẹ */
+.cap-left-pane .glass-card {
+  background: rgba(255, 255, 255, 0.025);
+  border-color: transparent;
+  box-shadow: none;
+  border-radius: 10px;
+}
+.cap-left-pane .compact-details {
+  border-color: rgba(255, 255, 255, 0.06);
+  background: transparent;
+}
+/* d. 5 tab: bỏ vòng tròn quanh icon, chỉ còn glyph + viên kính trượt */
+.tabs-nav.tabs-figma-5 {
+  background: rgba(255, 255, 255, 0.035);
+  border-color: transparent;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  padding: 4px;
+}
+.tabs-figma-5 .tab-btn svg {
+  width: 24px;
+  height: 24px;
+  padding: 2px;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  opacity: 0.66;
+}
+.tabs-figma-5 .tab-btn:hover svg {
+  opacity: 0.92;
+  transform: none;
+}
+.tabs-figma-5 .tab-btn.active svg {
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  opacity: 1;
+}
+
+/* e. Ô nhập / select: viền mảnh hơn, nền phẳng hơn */
+input[type="text"],
+input[type="password"],
+input[type="number"],
+select,
+textarea {
+  background: rgba(255, 255, 255, 0.04);
+  border-color: rgba(255, 255, 255, 0.08);
+  box-shadow: none;
+}
+input[type="text"]:focus,
+input[type="password"]:focus,
+input[type="number"]:focus,
+select:focus,
+textarea:focus {
+  border-color: rgba(255, 255, 255, 0.28);
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.07);
+}
+
+/* f. Slider: tay nắm nhỏ, bớt chói */
+input[type="range"]::-webkit-slider-thumb {
+  width: 10px;
+  height: 10px;
+  border-width: 1.5px;
+  box-shadow: none;
+}
+
+/* g. Bảng phụ đề: header phẳng, đường kẻ mảnh hơn */
+.srt-table th {
+  background: transparent;
+  border-bottom-color: rgba(255, 255, 255, 0.07);
+}
+.srt-table td {
+  border-bottom-color: rgba(255, 255, 255, 0.05);
+}
+
+/* h. Khung panel: viền nhẹ hơn, ít lớp viền chồng */
+.dock-tabset {
+  border-color: rgba(255, 255, 255, 0.09);
+}
+.dock-tabbar {
+  border-bottom-color: rgba(255, 255, 255, 0.06);
+}
+.timeline-dock {
+  border-top-color: rgba(255, 255, 255, 0.06);
+}
+
+/* i. Đèn con trỏ: mềm hơn để không thành "đốm" */
+.cursor-glow {
+  opacity: 0;
+}
+body.cursor-lit .cursor-glow {
+  opacity: 0.75;
+}
+
+/* 17. Đồng bộ font cho control (mặc định trình duyệt dùng Arial) */
+button,
+input,
+optgroup,
+select,
+textarea {
+  font-family: inherit;
 }

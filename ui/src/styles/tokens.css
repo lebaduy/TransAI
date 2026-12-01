@@ -1,22 +1,24 @@
 :root {
-  /* Figma Dark Liquid Glass + Amber/Indigo Tokens */
-  --bg-app:         #09090c;
-  --bg-panel:       rgba(17, 17, 21, 0.74);
-  --bg-elevated:    rgba(26, 26, 32, 0.80);
-  --bg-input:       rgba(11, 11, 15, 0.86);
-  --bg-hover:       rgba(255, 255, 255, 0.06);
-  --border:         rgba(255, 255, 255, 0.085);
-  --border-strong:  rgba(255, 255, 255, 0.16);
-  --glass-sheen:    inset 0 1px 0 rgba(255, 255, 255, 0.08);
-  --glass-blur:     blur(18px) saturate(145%);
+  /* Liquid Glass (iOS-style) — monochrome + navy fill accent */
+  --bg-app:         #05060b;
+  --bg-panel:       rgba(18, 20, 28, 0.32);
+  --bg-elevated:    rgba(28, 30, 40, 0.30);
+  --bg-input:       rgba(255, 255, 255, 0.055);
+  --bg-hover:       rgba(255, 255, 255, 0.08);
+  --border:         rgba(255, 255, 255, 0.10);
+  --border-strong:  rgba(255, 255, 255, 0.20);
+  --glass-sheen:    inset 0 1px 0 rgba(255, 255, 255, 0.16), inset 0 -1px 0 rgba(0, 0, 0, 0.35);
+  --glass-blur:     blur(30px) saturate(175%);
 
-  --text-primary:   #f4f4f6;
-  --text-secondary: #a1a1aa;
-  --text-muted:     #6b6b76;
+  --text-primary:   #f6f6f9;
+  --text-secondary: #b8b8c2;
+  --text-muted:     #90909b;
 
-  --accent:         #ffffff;
-  --accent-hover:   #e4e4e7;
-  --accent-soft:    rgba(255, 255, 255, 0.10);
+  --accent:         #26354e;
+  --accent-hover:   #324660;
+  --accent-soft:    rgba(150, 175, 215, 0.12);
+  --accent-contrast:#ffffff;
+  --accent-line:    #ffffff;
   --indigo-glow:    #6366f1;
   --amber-accent:   #f59e0b;
   --sub-yellow:     #facc15;
@@ -30,10 +32,10 @@
   --seg-main-edge:  #3a3a45;
   --seg-video:      #1d1d24;
   --seg-video-edge: #3a3a45;
-  --seg-sub:        #3b2a19;
-  --seg-sub-edge:   #d97706;
-  --seg-text:       #3b2a19;
-  --seg-text-edge:  #f59e0b;
+  --seg-sub:        #232833;
+  --seg-sub-edge:   #9aa8bd;
+  --seg-text:       #262b36;
+  --seg-text-edge:  #c2cbd9;
   --seg-sticker:    #2b2135;
   --seg-sticker-edge:#a855f7;
   --seg-effect:     #1c2536;
@@ -65,7 +67,7 @@
   --radius-md: 10px;
   --radius-lg: 14px;
   --radius:    var(--radius-md);
-  --font-ui:   "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-ui:   "Source Sans 3", "Segoe UI", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", "Consolas", monospace;
   --shadow-float: 0 18px 48px rgba(0, 0, 0, 0.78);
   --ease:      cubic-bezier(.22, 1, .36, 1);
