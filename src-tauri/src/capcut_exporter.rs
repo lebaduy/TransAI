@@ -381,11 +381,12 @@ pub fn write_capcut_draft_bundle(
             .or_else(|| wav_duration_us(wav_p))
             .unwrap_or_else(|| sec_to_us(seg.end_sec - seg.start_sec).max(200_000));
 
-        // Absolute timecode invariant: place EVERY voice clip at its EXACT subtitle start_sec (0 ms drift).
-        let start_us = sec_to_us(seg.start_sec);
+        let voice_start_sec = seg.voice_start_sec.unwrap_or(seg.start_sec).max(0.0);
+        let start_us = sec_to_us(voice_start_sec);
 
         let next_anchor_us = if idx + 1 < voice_segs_sorted.len() {
-            sec_to_us(voice_segs_sorted[idx + 1].start_sec)
+            let nxt = voice_segs_sorted[idx + 1];
+            sec_to_us(nxt.voice_start_sec.unwrap_or(nxt.start_sec).max(0.0))
         } else {
             video_us
         };
