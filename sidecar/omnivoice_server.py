@@ -69,6 +69,20 @@ def emit_progress(done: int, total: int, message: str) -> None:
         print(f"[PROGRESS] {payload}", flush=True)
 
 
+_VI_LETTER_MAP = {
+    "A": "a", "B": "bê", "C": "xê", "D": "đê", "E": "e", "F": "ép",
+    "G": "giê", "H": "hát", "I": "i", "J": "gi", "K": "ca", "L": "lờ",
+    "M": "mờ", "N": "nờ", "O": "o", "P": "pê", "Q": "quy", "R": "rờ",
+    "S": "ét", "T": "tê", "U": "u", "V": "vê", "W": "đắp liu", "X": "ích",
+    "Y": "i", "Z": "dét",
+}
+
+
+def _spell_acronym_vi(match: re.Match) -> str:
+    word = match.group(0)
+    return " ".join(_VI_LETTER_MAP.get(ch, ch) for ch in word)
+
+
 def _normalize_vi_tts(text: str) -> str:
     text = re.sub(r"[*_#~`]+", " ", text)
     text = re.sub(r"[\[\]{}【】「」『』]", " ", text)
@@ -77,6 +91,7 @@ def _normalize_vi_tts(text: str) -> str:
     text = re.sub(r"\bTTK\b", "thời gian hạ gục", text, flags=re.IGNORECASE)
     text = re.sub(r"\bRPM\b", "viên một phút", text, flags=re.IGNORECASE)
     text = re.sub(r"\bFPS\b", "ép pê ét", text, flags=re.IGNORECASE)
+    text = re.sub(r"\b[A-Z]{2,6}\b", _spell_acronym_vi, text)
     text = re.sub(
         r"(\d+(?:[.,]\d+)?)\s*[xX×]\s*(\d+(?:[.,]\d+)?)\s*(mm|cm|m)\b",
         lambda m: (
