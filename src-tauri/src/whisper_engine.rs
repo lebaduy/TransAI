@@ -122,6 +122,158 @@ pub fn segments_to_srt(segments: &[SrtSegment], use_translated: bool) -> String 
     out
 }
 
+fn is_cjk_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{4E00}'..='\u{9FFF}'
+            | '\u{3400}'..='\u{4DBF}'
+            | '\u{3040}'..='\u{30FF}'
+            | '\u{AC00}'..='\u{D7AF}'
+    )
+}
+
+pub fn is_tiny_text(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let has_cjk = trimmed.chars().any(is_cjk_char);
+    if has_cjk && trimmed.split_whitespace().count() <= 1 {
+        let cjk_or_alnum = trimmed
+            .chars()
+            .filter(|c| is_cjk_char(*c) || c.is_alphanumeric())
+            .count();
+        return cjk_or_alnum <= 4;
+    }
+    let word_count = trimmed
+        .split_whitespace()
+        .filter(|tok| tok.chars().any(|c| c.is_alphanumeric() || is_cjk_char(c)))
+        .count();
+    word_count <= 2
+}
+
+fn join_sub_texts(a: &str, b: &str) -> String {
+    let left = a.trim();
+    let right = b.trim();
+    if left.is_empty() {
+        return right.to_string();
+    }
+    if right.is_empty() {
+        return left.to_string();
+    }
+    let left_cjk = left.chars().last().map(is_cjk_char).unwrap_or(false);
+    let right_cjk = right.chars().next().map(is_cjk_char).unwrap_or(false);
+    if left_cjk && right_cjk {
+        format!("{left}{right}")
+    } else {
+        format!("{left} {right}")
+    }
+}
+
+pub fn merge_tiny_segments(mut segments: Vec<SrtSegment>) -> Vec<SrtSegment> {
+    if segments.len() <= 1 {
+        for (idx, seg) in segments.iter_mut().enumerate() {
+            seg.id = idx + 1;
+        }
+        return segments;
+    }
+
+    let max_iters = segments.len();
+    for _ in 0..max_iters {
+        let len = segments.len();
+        if len <= 1 {
+            break;
+        }
+        let mut merged_any = false;
+        let mut idx = 0usize;
+        while idx < segments.len() {
+            let active = if !segments[idx].translated_text.trim().is_empty() {
+                segments[idx].translated_text.as_str()
+            } else {
+                segments[idx].original_text.as_str()
+            };
+            if !is_tiny_text(active) {
+                idx += 1;
+                continue;
+            }
+
+            let cur = &segments[idx];
+            let prev_gap = if idx > 0 {
+                Some((cur.start_sec - segments[idx - 1].end_sec).max(0.0))
+            } else {
+                None
+            };
+            let next_gap = if idx + 1 < segments.len() {
+                Some((segments[idx + 1].start_sec - cur.end_sec).max(0.0))
+            } else {
+                None
+            };
+
+            let target_prev = match (prev_gap, next_gap) {
+                (Some(pg), Some(ng)) => {
+                    if pg <= ng {
+                        Some((idx - 1, pg))
+                    } else {
+                        Some((idx + 1, ng))
+                    }
+                }
+                (Some(pg), None) => Some((idx - 1, pg)),
+                (None, Some(ng)) => Some((idx + 1, ng)),
+                (None, None) => None,
+            };
+
+            let Some((neighbor_idx, gap)) = target_prev else {
+                idx += 1;
+                continue;
+            };
+
+            let (first_idx, second_idx) = if neighbor_idx < idx {
+                (neighbor_idx, idx)
+            } else {
+                (idx, neighbor_idx)
+            };
+
+            let combined_start = segments[first_idx].start_sec.min(segments[second_idx].start_sec);
+            let combined_end = segments[first_idx].end_sec.max(segments[second_idx].end_sec);
+            let combined_dur = (combined_end - combined_start).max(0.0);
+            let max_comb_dur = if gap <= 1.2 { 8.5 } else { 7.0 };
+
+            if gap <= 2.2 && combined_dur <= max_comb_dur {
+                let first = segments[first_idx].clone();
+                let second = segments[second_idx].clone();
+                let merged_seg = SrtSegment {
+                    id: first.id,
+                    start_sec: (combined_start * 1000.0).round() / 1000.0,
+                    end_sec: (combined_end * 1000.0).round() / 1000.0,
+                    original_text: join_sub_texts(&first.original_text, &second.original_text),
+                    translated_text: join_sub_texts(&first.translated_text, &second.translated_text),
+                    wav_path: None,
+                    raw_dur: None,
+                    final_dur: None,
+                    applied_speedup: None,
+                    voice_start_sec: None,
+                    hide_sub: first.hide_sub && second.hide_sub,
+                    hide_voice: first.hide_voice && second.hide_voice,
+                    merged_into_id: None,
+                };
+                segments[first_idx] = merged_seg;
+                segments.remove(second_idx);
+                merged_any = true;
+                break;
+            }
+            idx += 1;
+        }
+        if !merged_any {
+            break;
+        }
+    }
+
+    for (idx, seg) in segments.iter_mut().enumerate() {
+        seg.id = idx + 1;
+    }
+    segments
+}
+
 pub fn split_text_into_short_lines(text: &str, max_chars: usize) -> Vec<String> {
     let clean = text
         .replace(['\r', '\n'], " ")
@@ -137,57 +289,76 @@ pub fn split_text_into_short_lines(text: &str, max_chars: usize) -> Vec<String> 
         return vec![clean];
     }
 
+    let has_cjk = clean.chars().any(is_cjk_char);
+    if !clean.contains(' ') && has_cjk && chars.len() <= 9 {
+        return vec![clean];
+    }
+    if clean.contains(' ') && clean.split_whitespace().count() <= 5 {
+        return vec![clean];
+    }
+
     let len = chars.len();
     let mid = len / 2;
-    let min_pos = len / 3;
-    let max_pos = (len * 2) / 3;
+    let min_pos = len / 4;
+    let max_pos = (len * 3) / 4;
 
-    // 1. Prefer punctuation split near midpoint.
+    let clean_piece = |slice: &[char]| -> String {
+        slice
+            .iter()
+            .collect::<String>()
+            .trim_matches(|c: char| c.is_whitespace() || c == ',' || c == '，')
+            .trim()
+            .to_string()
+    };
+
+    // 1. Prefer punctuation split near midpoint, ensuring neither side is a 1-2 word orphan.
     let mut best_punct: Option<usize> = None;
     let mut best_dist = usize::MAX;
     for (i, &c) in chars.iter().enumerate() {
         if i >= min_pos && i <= max_pos && matches!(c, ',' | ';' | '，' | '；' | '.' | '!' | '?' | '。') {
             let split_at = i + 1;
-            let d = split_at.abs_diff(mid);
-            if d < best_dist {
-                best_dist = d;
-                best_punct = Some(split_at);
+            let l = clean_piece(&chars[..split_at]);
+            let r = clean_piece(&chars[split_at..]);
+            if !is_tiny_text(&l) && !is_tiny_text(&r) {
+                let d = split_at.abs_diff(mid);
+                if d < best_dist {
+                    best_dist = d;
+                    best_punct = Some(split_at);
+                }
             }
         }
     }
 
-    // 2. Else prefer space boundary near midpoint.
+    // 2. Else prefer space boundary near midpoint, ensuring neither side is a 1-2 word orphan.
     let split_idx = if let Some(idx) = best_punct {
-        idx
+        Some(idx)
     } else {
         let mut best_space: Option<usize> = None;
         let mut space_dist = usize::MAX;
         for (i, &c) in chars.iter().enumerate() {
             if i >= min_pos && i <= max_pos && c == ' ' {
-                let d = i.abs_diff(mid);
-                if d < space_dist {
-                    space_dist = d;
-                    best_space = Some(i);
+                let l = clean_piece(&chars[..i]);
+                let r = clean_piece(&chars[i..]);
+                if !is_tiny_text(&l) && !is_tiny_text(&r) {
+                    let d = i.abs_diff(mid);
+                    if d < space_dist {
+                        space_dist = d;
+                        best_space = Some(i);
+                    }
                 }
             }
         }
-        best_space.unwrap_or(mid)
+        best_space
     };
 
-    let left: String = chars[..split_idx]
-        .iter()
-        .collect::<String>()
-        .trim_matches(|c: char| c.is_whitespace() || c == ',' || c == '，')
-        .trim()
-        .to_string();
-    let right: String = chars[split_idx..]
-        .iter()
-        .collect::<String>()
-        .trim_matches(|c: char| c.is_whitespace() || c == ',' || c == '，')
-        .trim()
-        .to_string();
+    let Some(split_idx) = split_idx else {
+        return vec![clean];
+    };
 
-    if left.is_empty() || right.is_empty() {
+    let left = clean_piece(&chars[..split_idx]);
+    let right = clean_piece(&chars[split_idx..]);
+
+    if left.is_empty() || right.is_empty() || is_tiny_text(&left) || is_tiny_text(&right) {
         return vec![clean];
     }
 
@@ -254,7 +425,7 @@ pub fn split_long_segments(segments: &[SrtSegment], max_chars: usize) -> Vec<Srt
             cursor = next_end;
         }
     }
-    out
+    merge_tiny_segments(out)
 }
 
 pub fn segments_to_compact_hardsub_srt(segments: &[SrtSegment], max_chars: usize) -> String {
@@ -422,6 +593,8 @@ pub async fn extract_16k_wav(input_media: &Path, out_wav: &Path) -> Result<()> {
         .arg("-i")
         .arg(input_media)
         .arg("-vn")
+        .arg("-af")
+        .arg("highpass=f=85,lowpass=f=7600")
         .arg("-ac")
         .arg("1")
         .arg("-ar")
@@ -471,9 +644,10 @@ for _pkg in ("nvidia.cublas", "nvidia.cudnn", "torch"):
     except Exception:
         pass
 
+import re
 import numpy as np
 import soundfile as sf
-from faster_whisper import WhisperModel
+from faster_whisper import BatchedInferencePipeline, WhisperModel
 
 wav_path, model_name, lang_arg = sys.argv[1], sys.argv[2], sys.argv[3]
 lang = None if lang_arg.lower() in ("auto", "", "none") else lang_arg
@@ -485,6 +659,42 @@ audio_arr = np.ascontiguousarray(audio_arr, dtype=np.float32)
 if audio_arr.size < 1600:
     print(json.dumps({"type": "info", "language": lang or "auto", "prob": 1.0}), flush=True)
     sys.exit(0)
+
+_CJK_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf\u3040-\u30ff\uac00-\ud7af]")
+_STRIP_PUNCT_RE = re.compile(r"[\s.,!?;:…，。！？；：“”\"'‘’()\[\]{}—\-♪~]+")
+_BRACKET_SFX_RE = re.compile(r"^[\[(].{1,30}[\])]$")
+
+def _is_tiny_clause(txt):
+    s = (txt or "").strip()
+    if not s:
+        return True
+    cleaned = _STRIP_PUNCT_RE.sub("", s)
+    if not cleaned:
+        return True
+    if _CJK_RE.search(s) and " " not in s:
+        return len(cleaned) <= 4
+    words = [w for w in s.split() if _STRIP_PUNCT_RE.sub("", w)]
+    return len(words) <= 2
+
+def _is_non_speech_junk(txt):
+    s = (txt or "").strip()
+    if not s:
+        return True
+    if _BRACKET_SFX_RE.match(s):
+        return True
+    if not _STRIP_PUNCT_RE.sub("", s):
+        return True
+    return False
+
+def _join_clauses(a, b):
+    la, rb = a.strip(), b.strip()
+    if not la:
+        return rb
+    if not rb:
+        return la
+    if _CJK_RE.search(la[-1]) and _CJK_RE.search(rb[0]):
+        return la + rb
+    return la + " " + rb
 
 def _split_seg_words(seg):
     words = getattr(seg, "words", None) or []
@@ -503,7 +713,7 @@ def _split_seg_words(seg):
         ws = float(getattr(w, "start", seg.start))
         we = float(getattr(w, "end", ws + 0.1))
         cur_txt = "".join(buf).strip()
-        if buf and b_end is not None and (ws - b_end) >= 0.25 and len(cur_txt) >= 4:
+        if buf and b_end is not None and (ws - b_end) >= 0.30 and not _is_tiny_clause(cur_txt):
             clauses.append((round(b_start, 3), round(b_end, 3), cur_txt))
             buf = []
             b_start = None
@@ -515,10 +725,10 @@ def _split_seg_words(seg):
 
         joined = "".join(buf).strip()
         has_punct = joined.endswith(("，", "。", "！", "？", "；", ",", ".", "!", "?", ";"))
-        too_long_cjk = len(joined) >= 14 and " " not in joined
-        too_long_words = len(joined.split()) >= 10
-        too_long_dur = (b_end - b_start) >= 3.0
-        if (has_punct and len(joined) >= 4) or too_long_cjk or too_long_words or too_long_dur:
+        too_long_cjk = len(joined) >= 16 and " " not in joined
+        too_long_words = len(joined.split()) >= 11
+        too_long_dur = (b_end - b_start) >= 3.2
+        if not _is_tiny_clause(joined) and ((has_punct and len(joined) >= 5) or too_long_cjk or too_long_words or too_long_dur):
             clauses.append((round(b_start, 3), round(b_end, 3), joined))
             buf = []
             b_start = None
@@ -526,8 +736,50 @@ def _split_seg_words(seg):
 
     rem = "".join(buf).strip()
     if rem and b_start is not None and b_end is not None and b_end > b_start:
-        clauses.append((round(b_start, 3), round(b_end, 3), rem))
+        if _is_tiny_clause(rem) and clauses and (b_start - clauses[-1][1]) <= 1.2:
+            prev_s, _prev_e, prev_t = clauses[-1]
+            clauses[-1] = (prev_s, round(max(_prev_e, b_end), 3), _join_clauses(prev_t, rem))
+        else:
+            clauses.append((round(b_start, 3), round(b_end, 3), rem))
     return clauses
+
+_VAD_PARAMS = dict(
+    threshold=0.52,
+    min_speech_duration_ms=220,
+    min_silence_duration_ms=320,
+    speech_pad_ms=140,
+)
+
+def _run_transcribe(model, dev):
+    common_kw = dict(
+        language=lang,
+        beam_size=2,
+        word_timestamps=True,
+        vad_filter=True,
+        vad_parameters=_VAD_PARAMS,
+        condition_on_previous_text=False,
+        no_speech_threshold=0.55,
+        compression_ratio_threshold=2.2,
+        hallucination_silence_threshold=0.8,
+    )
+    if dev == "cuda":
+        for bsz in (8, 4):
+            try:
+                batched = BatchedInferencePipeline(model=model)
+                return batched.transcribe(audio_arr, batch_size=bsz, **common_kw)
+            except Exception as exc:
+                msg = str(exc).lower()
+                if bsz == 8 and ("out of memory" in msg or "oom" in msg):
+                    print(json.dumps({"type": "log", "msg": "Batched Whisper OOM at batch=8, retrying batch=4..."}), flush=True)
+                    if "torch" in sys.modules:
+                        try:
+                            sys.modules["torch"].cuda.empty_cache()
+                        except Exception:
+                            pass
+                    continue
+                print(json.dumps({"type": "log", "msg": f"Batched Whisper fallback to standard transcribe: {exc}"}), flush=True)
+                break
+    return model.transcribe(audio_arr, **common_kw)
 
 last_err = None
 for dev, ctype in [("cuda", "float16"), ("cuda", "int8_float16"), ("cpu", "int8")]:
@@ -537,20 +789,15 @@ for dev, ctype in [("cuda", "float16"), ("cuda", "int8_float16"), ("cpu", "int8"
     try:
         print(json.dumps({"type": "log", "msg": f"Loading Whisper '{model_name}' on {dev} ({ctype})..."}), flush=True)
         model = WhisperModel(model_name, device=dev, compute_type=ctype)
-        segments_iter, info = model.transcribe(
-            audio_arr,
-            language=lang,
-            beam_size=5,
-            word_timestamps=True,
-            vad_filter=True,
-            vad_parameters=dict(min_silence_duration_ms=400, speech_pad_ms=200),
-        )
+        segments_iter, info = _run_transcribe(model, dev)
         for seg in segments_iter:
             if not info_emitted:
                 print(json.dumps({"type": "info", "language": info.language, "prob": round(float(info.language_probability), 3)}), flush=True)
                 info_emitted = True
+            if getattr(seg, "no_speech_prob", 0.0) >= 0.65 and getattr(seg, "avg_logprob", 0.0) < -0.9:
+                continue
             for st_s, en_s, txt in _split_seg_words(seg):
-                if txt and en_s > st_s:
+                if txt and en_s > st_s and not _is_non_speech_junk(txt):
                     emitted_any = True
                     print(json.dumps({"type": "seg", "start": st_s, "end": en_s, "text": txt}, ensure_ascii=False), flush=True)
         if not info_emitted:
@@ -715,8 +962,9 @@ where
             ));
         }
 
+        let merged = merge_tiny_segments(segments);
         on_log("Đã giải phóng hoàn toàn process Whisper & VRAM GPU.".to_string());
-        Ok((detected_lang, segments))
+        Ok((detected_lang, merged))
     }
 }
 
@@ -921,5 +1169,83 @@ mod tests {
         let ass = generate_styled_ass(&segs, &HardsubStyle::default(), 1920, 1080, 10.0);
         assert!(!ass.contains("Ẩn phụ đề này"));
         assert!(ass.contains("Giữ câu hai"));
+    }
+
+    #[test]
+    fn test_merge_tiny_segments_eliminates_1_2_word_orphans() {
+        let segs = vec![
+            SrtSegment {
+                id: 1,
+                start_sec: 0.0,
+                end_sec: 1.5,
+                original_text: "我们现在".into(),
+                translated_text: "Chúng ta bây giờ".into(),
+                ..Default::default()
+            },
+            SrtSegment {
+                id: 2,
+                start_sec: 1.6,
+                end_sec: 2.1,
+                original_text: "出发".into(),
+                translated_text: "xuất phát".into(),
+                ..Default::default()
+            },
+            SrtSegment {
+                id: 3,
+                start_sec: 3.8,
+                end_sec: 4.1,
+                original_text: "好的".into(),
+                translated_text: "Được".into(),
+                ..Default::default()
+            },
+            SrtSegment {
+                id: 4,
+                start_sec: 4.2,
+                end_sec: 6.0,
+                original_text: "马上准备战斗吧".into(),
+                translated_text: "chuẩn bị chiến đấu ngay thôi".into(),
+                ..Default::default()
+            },
+        ];
+
+        let merged = merge_tiny_segments(segs);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].id, 1);
+        assert!((merged[0].start_sec - 0.0).abs() < 1e-6);
+        assert!((merged[0].end_sec - 2.1).abs() < 1e-6);
+        assert_eq!(merged[0].translated_text, "Chúng ta bây giờ xuất phát");
+        assert_eq!(merged[0].original_text, "我们现在出发");
+
+        assert_eq!(merged[1].id, 2);
+        assert!((merged[1].start_sec - 3.8).abs() < 1e-6);
+        assert!((merged[1].end_sec - 6.0).abs() < 1e-6);
+        assert_eq!(merged[1].translated_text, "Được chuẩn bị chiến đấu ngay thôi");
+    }
+
+    #[test]
+    fn test_split_never_creates_1_2_word_orphan() {
+        let text = "Khi kẻ địch đẩy qua cửa chính hãy lập tức ném bom khói ngay";
+        let chunks = split_text_into_short_lines(text, 48);
+        assert!(!chunks.is_empty());
+        for c in &chunks {
+            assert!(!is_tiny_text(c), "Unexpected tiny orphan chunk: {c}");
+        }
+
+        let short_tail_segs = vec![SrtSegment {
+            id: 1,
+            start_sec: 0.0,
+            end_sec: 4.0,
+            original_text: "Test".into(),
+            translated_text: "Hãy bật tâm ngắm lên và bắn chuẩn xác hơn nữa nhé bạn".into(),
+            ..Default::default()
+        }];
+        let split = split_long_segments(&short_tail_segs, 44);
+        for s in &split {
+            assert!(
+                !is_tiny_text(&s.translated_text),
+                "split_long_segments produced tiny orphan: {}",
+                s.translated_text
+            );
+        }
     }
 }
