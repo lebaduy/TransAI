@@ -42,6 +42,8 @@ pub struct SrtSegment {
     pub hide_sub: bool,
     #[serde(default)]
     pub hide_voice: bool,
+    #[serde(default)]
+    pub speaker: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -74,6 +76,17 @@ fn default_tts_engine() -> String {
     "omnivoice".to_string()
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct VoicePreset {
+    pub name: String,
+    #[serde(default)]
+    pub ref_audio_path: String,
+    #[serde(default)]
+    pub ref_text: String,
+    #[serde(default = "default_base_speed")]
+    pub base_speed: f32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OmniRenderConfig {
     pub ref_audio_path: String,
@@ -87,6 +100,8 @@ pub struct OmniRenderConfig {
     pub sync_mode: String,
     #[serde(default = "default_tts_engine")]
     pub tts_engine: String,
+    #[serde(default)]
+    pub voice_presets: Vec<VoicePreset>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -189,6 +204,10 @@ pub struct HardsubStyle {
     pub text_color: String,
     #[serde(default = "default_outline_color")]
     pub outline_color: String,
+    #[serde(default)]
+    pub words_per_line: u32,
+    #[serde(default)]
+    pub animation: String, // "" | "none" | "popup"
 }
 
 impl Default for HardsubStyle {
@@ -213,6 +232,8 @@ impl Default for HardsubStyle {
             blur_under: false,
             text_color: default_text_color(),
             outline_color: default_outline_color(),
+            words_per_line: 0,
+            animation: String::new(),
         }
     }
 }
@@ -440,6 +461,8 @@ pub struct VoiceProfileConfig {
     pub base_speed: f32,
     #[serde(default = "default_vi_lang")]
     pub language: String,
+    #[serde(default)]
+    pub voice_presets: Vec<VoicePreset>,
 }
 
 impl Default for VoiceProfileConfig {
@@ -456,6 +479,7 @@ impl Default for VoiceProfileConfig {
             batch_size: default_batch_size(),
             base_speed: default_base_speed(),
             language: default_vi_lang(),
+            voice_presets: Vec::new(),
         }
     }
 }

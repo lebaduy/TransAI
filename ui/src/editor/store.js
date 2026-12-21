@@ -142,8 +142,11 @@ export class EditorStore {
 
   dispatch(mutatorFn, label = "Chỉnh sửa Timeline") {
     const prev = cloneProject(this.project);
-    const next = mutatorFn(cloneProject(this.project));
-    if (!next || JSON.stringify(next) === JSON.stringify(prev)) return false;
+    const draft = cloneProject(this.project);
+    const ret = mutatorFn(draft);
+    if (ret === false || ret === null) return false;
+    const next = ret && typeof ret === "object" ? ret : draft;
+    if (JSON.stringify(next) === JSON.stringify(prev)) return false;
     this.history.record(prev, label);
     this.project = next;
     this.dirty = true;
@@ -157,8 +160,10 @@ export class EditorStore {
   }
 
   updateDrag(mutatorFn) {
-    const next = mutatorFn(cloneProject(this.project));
-    if (!next) return;
+    const draft = cloneProject(this.project);
+    const ret = mutatorFn(draft);
+    if (ret === false || ret === null) return;
+    const next = ret && typeof ret === "object" ? ret : draft;
     this.project = next;
     this.emit({ reason: "drag-preview" });
   }
@@ -169,6 +174,62 @@ export class EditorStore {
       this.dirty = true;
       this.emit({ reason: "drag-commit" });
       this.scheduleSave();
+    }
+  }
+
+  cancelDrag() {
+    const cancelled = this.history.abortTransaction?.();
+    if (cancelled) {
+      this.project = cancelled;
+      this.emit({ reason: "drag-cancel" });
+    }
+  }
+
+  selectSegment(segId, toggle = false) {
+    if (!segId) {
+      if (!toggle) this.clearSelection();
+      return;
+    }
+    if (toggle) {
+      if (this.selectedSegmentIds.has(segId)) {
+        this.selectedSegmentIds.delete(segId);
+      } else {
+        this.selectedSegmentIds.add(segId);
+      }
+    } else {
+      this.selectedSegmentIds.clear();
+      this.selectedSegmentIds.add(segId);
+    }
+    const foundTrack = (this.project?.timeline?.tracks || []).find((t) =>
+      (t.segments || []).some((s) => s.id === segId)
+    );
+    if (foundTrack) {
+      this.selectedTrackId = foundTrack.id;
+    }
+    this.emit({ reason: "selection" });
+  }
+
+  setSelectedSegments(ids = [], { silent = false } = {}) {
+    this.selectedSegmentIds.clear();
+    for (const id of ids || []) {
+      if (id) this.selectedSegmentIds.add(id);
+    }
+    if (!silent) {
+      this.emit({ reason: "selection" });
+    }
+  }
+
+  selectTrack(trackId) {
+    this.selectedTrackId = trackId || null;
+    this.emit({ reason: "selection" });
+  }
+
+  clearSelection({ silent = false } = {}) {
+    if (this.selectedSegmentIds.size === 0 && !this.selectedTrackId) return;
+    this.selectedSegmentIds.clear();
+    this.selectedTrackId = null;
+    if (!silent) {
+      this.emit({ reason: "selection" });
     }
   }
 

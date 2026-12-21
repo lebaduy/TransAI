@@ -1,54 +1,72 @@
 :root {
   color-scheme: dark;
-  /* Liquid Glass (iOS-style) — monochrome + navy fill accent */
-  --bg-app:         #05060b;
-  --bg-panel:       rgba(18, 20, 28, 0.32);
-  --bg-elevated:    rgba(28, 30, 40, 0.30);
-  --bg-input:       rgba(255, 255, 255, 0.055);
-  --bg-hover:       rgba(255, 255, 255, 0.08);
-  --border:         rgba(255, 255, 255, 0.10);
-  --border-strong:  rgba(255, 255, 255, 0.20);
-  --glass-sheen:    inset 0 1px 0 rgba(255, 255, 255, 0.16), inset 0 -1px 0 rgba(0, 0, 0, 0.35);
-  --glass-blur:     blur(30px) saturate(175%);
+  /* AbsentMotion Exact Palette (Am.kt Palette.AbsentMotion) */
+  --bg-app:         #0E0F12;
+  --bg-stage:       #14161A;
+  --bg-well:        #1A1C21;
+  --bg-timeline:    #1C1E24;
+  --bg-topbar:      #22242A;
+  --bg-panel:       #25272D;
+  --bg-panel-sub:   #1C1E24;
+  --bg-elevated:    #2A2D34;
+  --bg-button:      #2F3239;
+  --bg-input:       #353941;
+  --bg-hover:       #40454F;
+  --bg-active:      #4A505C;
 
-  --text-primary:   #f6f6f9;
-  --text-secondary: #b8b8c2;
-  --text-muted:     #90909b;
+  --border:         #2A2D34;
+  --border-subtle:  #282B31;
+  --border-strong:  #3A3E48;
+  --glass-sheen:    inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  --glass-blur:     none;
 
-  --accent:         #26354e;
-  --accent-hover:   #324660;
-  --accent-soft:    rgba(150, 175, 215, 0.12);
-  --accent-contrast:#ffffff;
-  --accent-line:    #ffffff;
-  --indigo-glow:    #6366f1;
-  --amber-accent:   #f59e0b;
-  --sub-yellow:     #facc15;
-  --cap-teal:       #4ade80;
-  --cap-teal-soft:  rgba(74, 222, 128, 0.14);
-  --danger:         #ef4444;
-  --success:        #4ade80;
+  /* AbsentMotion Typography */
+  --text-primary:   #F2F3F5;
+  --text-secondary: #C0C5CE;
+  --text-muted:     #858B97;
 
-  /* Track / Segment Colors (Figma Exact Palette) */
-  --seg-main:       #1d1d24;
-  --seg-main-edge:  #3a3a45;
-  --seg-video:      #1d1d24;
-  --seg-video-edge: #3a3a45;
-  --seg-sub:        #232833;
-  --seg-sub-edge:   #9aa8bd;
-  --seg-text:       #262b36;
-  --seg-text-edge:  #c2cbd9;
-  --seg-sticker:    #2b2135;
-  --seg-sticker-edge:#a855f7;
-  --seg-effect:     #1c2536;
-  --seg-effect-edge:#60a5fa;
-  --seg-filter:     #222036;
-  --seg-filter-edge:#818cf8;
-  --seg-adjust:     #1a292b;
-  --seg-adjust-edge:#2dd4bf;
-  --seg-voice:      #152822;
-  --seg-voice-edge: #4ade80;
-  --seg-audio:      #152822;
-  --seg-audio-edge: #4ade80;
+  /* AbsentMotion Coral-Orange & Semantic Accents */
+  --accent:         #FF8F66;
+  --accent-hover:   #FFB454;
+  --accent-pressed: #E87850;
+  --accent-soft:    rgba(255, 143, 102, 0.16);
+  --accent-contrast:#17181B;
+  --accent-line:    #FF8F66;
+  --ring:           #FF8F66;
+  --indigo-glow:    #FF8F66;
+  --info:           #6DB8FF;
+  --info-soft:      rgba(109, 184, 255, 0.16);
+  --amber-accent:   #FFD65C;
+  --amber-soft:     rgba(255, 214, 92, 0.16);
+  --sub-yellow:     #FFD65C;
+  --cap-teal:       #5BB4A0;
+  --cap-teal-soft:  rgba(91, 180, 160, 0.18);
+  --danger:         #FF8A94;
+  --danger-soft:    rgba(255, 138, 148, 0.16);
+  --success:        #5BB4A0;
+  --playhead-color: #FF8F66;
+
+  /* AbsentMotion Track Colors (LayerBar / TextBar / AudioBar) */
+  --seg-main:       #5BB4A0;
+  --seg-main-edge:  #52AB97;
+  --seg-video:      #5BB4A0;
+  --seg-video-edge: #52AB97;
+  --seg-sub:        #E8B64C;
+  --seg-sub-edge:   #DFAC40;
+  --seg-text:       #E8B64C;
+  --seg-text-edge:  #DFAC40;
+  --seg-sticker:    #E8B64C;
+  --seg-sticker-edge:#DFAC40;
+  --seg-effect:     #24466F;
+  --seg-effect-edge:#6DB8FF;
+  --seg-filter:     #2E3C56;
+  --seg-filter-edge:#6DB8FF;
+  --seg-adjust:     #2A4A44;
+  --seg-adjust-edge:#5BB4A0;
+  --seg-voice:      #6A58C8;
+  --seg-voice-edge: #D2CBF7;
+  --seg-audio:      #6A58C8;
+  --seg-audio-edge: #D2CBF7;
 
   /* Legacy alias bridges */
   --bg:       var(--bg-app);
@@ -58,18 +76,24 @@
   --text:     var(--text-primary);
   --muted:    var(--text-secondary);
   --primary:  var(--indigo-glow);
-  --primary-2:#818cf8;
+  --primary-2:#818CF8;
   --cyan-soft:var(--accent-soft);
   --green:    var(--success);
   --amber:    var(--amber-accent);
   --red:      var(--danger);
 
-  --radius-sm: 4px;
-  --radius-md: 6px;
-  --radius-lg: 8px;
-  --radius:    var(--radius-md);
+  /* Spacing & Radii Rhythm (4/8px) */
+  --space-1:  4px;
+  --space-2:  8px;
+  --space-3:  12px;
+  --space-4:  16px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius:    var(--radius-sm);
+
   --font-ui:   "Source Sans 3", "Segoe UI", system-ui, -apple-system, sans-serif;
-  --font-mono: "JetBrains Mono", "Consolas", monospace;
-  --shadow-float: 0 18px 48px rgba(0, 0, 0, 0.78);
+  --font-mono: "JetBrains Mono", "Cascadia Mono", "Consolas", monospace;
+  --shadow-float: 0 18px 44px rgba(0, 0, 0, 0.72);
   --ease:      cubic-bezier(.22, 1, .36, 1);
 }

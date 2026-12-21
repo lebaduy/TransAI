@@ -60,18 +60,6 @@ const chkUseNoVocals = document.getElementById("chk-use-novocals");
 const viewTableDrawer = document.getElementById("view-table-drawer");
 const srtTbody = document.getElementById("srt-tbody");
 
-const timelineLanesScroll = document.getElementById("timeline-lanes-scroll");
-const timelineCanvas = document.getElementById("timeline-canvas");
-const timelineRuler = document.getElementById("timeline-ruler");
-const trackSub = document.getElementById("track-sub");
-const trackOverlay = document.getElementById("track-overlay");
-const trackVideo = document.getElementById("track-video");
-const trackVoice = document.getElementById("track-voice");
-const trackAudio = document.getElementById("track-audio");
-const timelineMarquee = document.getElementById("timeline-marquee");
-const timelinePlayhead = document.getElementById("timeline-playhead");
-const timelinePlayheadHandle = document.getElementById("timeline-playhead-handle");
-
 const progressTrack = document.getElementById("progress-track");
 const progressFill = document.getElementById("progress-fill");
 const progressPct = document.getElementById("progress-pct");
@@ -288,7 +276,7 @@ window.addEventListener("dub:panel-resized", (e) => {
     fitVideoAspectFrame();
   }
   if (!id || id === "timeline") {
-    renderTimelineRuler(getTimelineDuration());
+    window.nleUI?.timeline?.render?.();
     updatePlayheadVisuals();
   }
 });
@@ -331,13 +319,14 @@ listen("dub://translate-partial", (event) => {
 });
 
 // Layer Focus Selection
-function selectLayer(layer, switchInspector = true) {
+function selectLayer(layer, switchInspector = true, skipBlurOverlayRender = false) {
   state.activeLayer = layer;
   document.getElementById("btn-focus-text").classList.toggle("active", layer === "text");
   document.getElementById("btn-focus-banner").classList.toggle("active", layer === "banner");
   document.getElementById("btn-focus-logo").classList.toggle("active", layer === "logo");
   const focusBlurBtn = document.getElementById("btn-focus-blur");
   if (focusBlurBtn) focusBlurBtn.classList.toggle("active", layer === "blur");
+  if (canvasOverlay) canvasOverlay.classList.toggle("editing-blur", layer === "blur");
 
   subOverlay.classList.toggle("selected-layer", layer === "text");
   subBannerImg.classList.toggle("selected-layer", layer === "banner");
@@ -355,6 +344,9 @@ function selectLayer(layer, switchInspector = true) {
     if (layer === "logo") activateRightTab("logo");
     else if (layer === "blur") activateLeftTab("delogo");
     else activateRightTab("style");
+  }
+  if (!skipBlurOverlayRender && typeof renderBlurShapesOverlay === "function") {
+    renderBlurShapesOverlay();
   }
   if (typeof syncSelectionUI === "function") {
     syncSelectionUI(false);
@@ -389,6 +381,8 @@ function getHardsubConfigFromUI() {
     blur_under: document.getElementById("sub-blur-under").checked,
     text_color: document.getElementById("sub-text-color").value || "#ffffff",
     outline_color: document.getElementById("sub-outline-color").value || "#000000",
+    words_per_line: parseInt(document.getElementById("sub-words-per-line")?.value || "0", 10) || 0,
+    animation: document.getElementById("sub-animation")?.value || "none",
   };
 }
 
@@ -427,7 +421,32 @@ function updateSubOverlayPreview() {
 
   const t = state.playheadSec || 0;
   const active = state.segments.find((s) => !s.hide_sub && t >= s.start_sec && t <= s.end_sec);
-  const txt = active ? (active.translated_text || "").trim() || (active.original_text || "").trim() : "";
+  let txt = active ? (active.translated_text || "").trim() || (active.original_text || "").trim() : "";
+  let chunkKey = active ? `${active.id}:0` : "";
+  if (active && txt && hs.words_per_line > 0) {
+    const words = txt.split(/\s+/).filter(Boolean);
+    if (words.length > hs.words_per_line) {
+      const chunks = [];
+      for (let i = 0; i < words.length; i += hs.words_per_line) {
+        chunks.push(words.slice(i, i + hs.words_per_line).join(" "));
+      }
+      const totalWeight = chunks.reduce((acc, c) => acc + Math.max(1, c.length), 0);
+      const totalDur = Math.max(0.2, active.end_sec - active.start_sec);
+      const elapsed = Math.max(0, t - active.start_sec);
+      let accTime = 0;
+      let chosenIdx = chunks.length - 1;
+      for (let i = 0; i < chunks.length; i++) {
+        const dur = totalDur * (Math.max(1, chunks[i].length) / totalWeight);
+        if (elapsed <= accTime + dur || i === chunks.length - 1) {
+          chosenIdx = i;
+          break;
+        }
+        accTime += dur;
+      }
+      txt = chunks[chosenIdx];
+      chunkKey = `${active.id}:${chosenIdx}`;
+    }
+  }
   const hasCue = Boolean(txt);
 
   // Banner image layer: chỉ hiện khi đang có câu phụ đề (hoặc bật "Hiện nền liên tục" VÀ còn phụ đề hiển thị)
@@ -484,7 +503,19 @@ function updateSubOverlayPreview() {
   const scaledPx = Math.max(9, (hs.font_size * overlayH) / 1080.0);
   const outlineHex = hs.outline_color || "#000000";
 
+  const prevChunkKey = subOverlay.dataset.popupKey || "";
   subOverlay.textContent = txt.trim() ? txt : "\u00A0";
+  if (hs.animation === "popup") {
+    if (prevChunkKey !== chunkKey || !subOverlay.classList.contains("anim-popup")) {
+      subOverlay.dataset.popupKey = chunkKey;
+      subOverlay.classList.remove("anim-popup");
+      void subOverlay.offsetWidth;
+      subOverlay.classList.add("anim-popup");
+    }
+  } else {
+    subOverlay.dataset.popupKey = "";
+    subOverlay.classList.remove("anim-popup");
+  }
   subOverlay.style.left = `${hs.pos_x_pct}%`;
   subOverlay.style.top = `${hs.pos_y_pct}%`;
   subOverlay.style.fontFamily = `"${hs.font_name}", "Segoe UI", Arial, sans-serif`;
@@ -773,12 +804,12 @@ function renderBlurInspector() {
   const listEl = document.getElementById("blur-shapes-list");
   const editorBox = document.getElementById("blur-editor-box");
   const focusBlurBtn = document.getElementById("btn-focus-blur");
-  const bakeBtn = document.getElementById("btn-bake-delogo");
+  const confirmBtn = document.getElementById("btn-confirm-delogo");
   if (!listEl || !editorBox) return;
 
   const shapes = state.blurShapes || [];
   if (focusBlurBtn) focusBlurBtn.classList.toggle("hidden", shapes.length === 0);
-  if (bakeBtn) bakeBtn.disabled = !shapes.some((s) => s.enabled !== false);
+  if (confirmBtn) confirmBtn.disabled = !shapes.some((s) => s.enabled !== false);
 
   listEl.innerHTML = "";
   if (shapes.length === 0) {
@@ -835,7 +866,7 @@ function renderBlurShapesOverlay() {
     const shapeType = bs.shape || "rounded";
     const isDelogoLike = shapeType === "delogo" || shapeType === "stretch";
     const shapeClass = `shape-${shapeType}`;
-    const isActive = idx === state.selectedBlurIdx;
+    const isActive = state.activeLayer === "blur" && idx === state.selectedBlurIdx;
     box.className = `blur-shape-box ${shapeClass}${isActive ? " active-blur-shape" : ""}`;
     box.style.left = `${bs.x_pct}%`;
     box.style.top = `${bs.y_pct}%`;
@@ -865,7 +896,7 @@ function renderBlurShapesOverlay() {
       state.selectedVideoClipIdx = -1;
       clearCueSelections();
       renderBlurInspector();
-      selectLayer("blur", true);
+      selectLayer("blur", true, true);
       document.querySelectorAll(".blur-shape-box").forEach((el, bIdx) => {
         el.classList.toggle("active-blur-shape", bIdx === idx);
       });
@@ -908,7 +939,10 @@ function renderBlurShapesOverlay() {
         ev.preventDefault();
         ev.stopPropagation();
         state.selectedBlurIdx = idx;
-        selectLayer("blur", true);
+        selectLayer("blur", true, true);
+        document.querySelectorAll(".blur-shape-box").forEach((el, bIdx) => {
+          el.classList.toggle("active-blur-shape", bIdx === idx);
+        });
 
         const rect = canvasOverlay.getBoundingClientRect();
         const startClientX = ev.clientX;
@@ -1024,50 +1058,17 @@ document.querySelectorAll(".blur-add-btn").forEach((btn) => {
 });
 document.getElementById("btn-delete-blur").addEventListener("click", deleteSelectedBlurShape);
 
-let bakingDelogo = false;
-document.getElementById("btn-bake-delogo")?.addEventListener("click", async () => {
-  if (bakingDelogo) return;
-  if (!state.videoPath && !state.videoClips.length) {
-    return alert("Hãy nhập video trước!");
-  }
+document.getElementById("btn-confirm-delogo")?.addEventListener("click", async () => {
   const activeShapes = (state.blurShapes || []).filter((b) => b.enabled !== false);
   if (!activeShapes.length) {
     return alert("Vui lòng thêm và bật ít nhất 1 vùng xóa sub trước!");
   }
-  if (!(await bakeEditedVideoIfNeeded())) return;
-
-  const btn = document.getElementById("btn-bake-delogo");
-  const oldLabel = btn ? btn.textContent : "";
-  bakingDelogo = true;
-  if (btn) {
-    btn.disabled = true;
-    btn.textContent = "Đang xóa sub...";
-  }
-  try {
-    // Nhả file handle của <video> để Windows cho phép ghi đè sạch file _nosub.mp4 / delogo
-    videoEl.pause();
-    videoEl.removeAttribute("src");
-    videoEl.dataset.loadedPath = "";
-    videoEl.load();
-
-    beginProgress("Đang xử lý xóa phụ đề cứng trực tiếp vào video...");
-    const resp = await invoke("apply_delogo_to_video", {
-      blurShapes: state.blurShapes,
-      useNvenc: document.getElementById("export-nvenc").checked,
-    });
-    applyProjectState(resp);
-    setProgress(100, 100, "Đã xóa phụ đề cứng khỏi video nguồn thành công!");
-    appendLog(`Đã áp dụng xóa sub (lưu cạnh video gốc): ${resp?.meta?.video_path || ""}`);
-  } catch (e) {
-    failProgress(`Lỗi xóa sub: ${e}`);
-    alert(`Lỗi xóa sub video: ${e}`);
-  } finally {
-    bakingDelogo = false;
-    if (btn) {
-      btn.textContent = oldLabel;
-      btn.disabled = !(state.blurShapes || []).some((s) => s.enabled !== false);
-    }
-  }
+  await persistProjectMeta();
+  selectLayer("text", false);
+  renderBlurShapesOverlay();
+  refreshDelogoCanvases();
+  setProgress(100, 100, "Đã lưu vùng Xóa Sub (không xuất MP4).");
+  appendLog("Đã áp dụng vùng Xóa Sub trực tiếp trên dự án (không xuất file MP4 trung gian — tự gộp khi Xuất Video).");
 });
 
 let blurMetaSaveTimer = null;
@@ -1113,10 +1114,35 @@ function scheduleBlurMetaSave() {
     const extraBox = document.getElementById("blur-extra-controls");
     if (extraBox) extraBox.classList.toggle("hidden", bs.shape === "delogo");
 
-    renderBlurShapesOverlay();
-    if (isCommit || id === "blur-enabled" || id === "blur-shape-type" || id === "blur-start" || id === "blur-end") {
+    const needsRebuild =
+      isCommit || id === "blur-enabled" || id === "blur-shape-type" || id === "blur-start" || id === "blur-end";
+    if (needsRebuild) {
+      renderBlurShapesOverlay();
       renderBlurInspector();
       renderMultiTrackTimeline();
+    } else if (blurShapesLayer) {
+      // Real-time in-place DOM + delogo canvas update during slider drag without tearing down elements
+      const boxes = blurShapesLayer.querySelectorAll(".blur-shape-box");
+      const activeBox = Array.from(boxes).find((el) => {
+        const cvs = el.querySelector("canvas.delogo-live-canvas");
+        return cvs ? Number(cvs.dataset.shapeIdx) === state.selectedBlurIdx : el.classList.contains("active-blur-shape");
+      }) || boxes[state.selectedBlurIdx];
+      if (activeBox) {
+        activeBox.style.left = `${bs.x_pct}%`;
+        activeBox.style.top = `${bs.y_pct}%`;
+        activeBox.style.width = `${bs.w_pct}%`;
+        activeBox.style.height = `${bs.h_pct}%`;
+        const liveCanvas = activeBox.querySelector("canvas.delogo-live-canvas");
+        if (liveCanvas) {
+          paintDelogoPreviewCanvas(liveCanvas, bs);
+        } else {
+          const cssBlur = Math.max(2, Math.round((bs.blur_strength || 18) * 0.45));
+          activeBox.style.backdropFilter = `blur(${cssBlur}px)`;
+          activeBox.style.backgroundColor = `rgba(0, 0, 0, ${(bs.tint_opacity ?? 0.2).toFixed(2)})`;
+        }
+      } else {
+        renderBlurShapesOverlay();
+      }
     }
     scheduleBlurMetaSave();
   };
@@ -1254,22 +1280,30 @@ function togglePlayPause() {
   }
 }
 
+function formatTimecode30(sec) {
+  const s = Math.max(0, Number(sec) || 0);
+  const fTotal = Math.round(s * 30);
+  const ff = fTotal % 30;
+  const totalSec = Math.floor(fTotal / 30);
+  const hrs = Math.floor(totalSec / 3600);
+  const mm = Math.floor((totalSec % 3600) / 60);
+  const ss = totalSec % 60;
+  const p = (n) => String(n).padStart(2, "0");
+  return hrs > 0 ? `${hrs}:${p(mm)}:${p(ss)}:${p(ff)}` : `${p(mm)}:${p(ss)}:${p(ff)}`;
+}
+
 function updatePlayheadVisuals() {
   const t = state.playheadSec || 0;
   const total = getTimelineDuration();
-  document.getElementById("transport-timecode").textContent = `${formatSec(t)} / ${formatSec(total)}`;
-  const pct = Math.min(100, Math.max(0, (t / total) * 100));
-  timelinePlayhead.style.left = `${pct}%`;
-
-  // Auto-keep playhead visible when zoomed during playback
-  if (!videoEl.paused && state.zoomPct > 100) {
-    const pxPos = (pct / 100) * timelineCanvas.clientWidth;
-    const viewL = timelineLanesScroll.scrollLeft;
-    const viewW = timelineLanesScroll.clientWidth;
-    if (pxPos < viewL || pxPos > viewL + viewW - 40) {
-      timelineLanesScroll.scrollLeft = Math.max(0, pxPos - viewW * 0.25);
-    }
+  const tcEl = document.getElementById("transport-timecode");
+  if (tcEl) {
+    tcEl.textContent = `${formatTimecode30(t)} / ${formatTimecode30(total)}`;
   }
+  window.dispatchEvent(
+    new CustomEvent("dub:playhead", {
+      detail: { sec: t, playing: Boolean(videoEl && !videoEl.paused) },
+    })
+  );
 }
 
 videoEl.addEventListener("loadedmetadata", () => {
@@ -1288,20 +1322,30 @@ videoEl.addEventListener("loadedmetadata", () => {
 videoEl.addEventListener("loadeddata", () => {
   refreshDelogoCanvases();
 });
+const PLAY_SVG = '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3.2l7.5 4.8-7.5 4.8V3.2z" fill="currentColor" stroke="none"/></svg>';
+const PAUSE_SVG = '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="4" y="3" width="2.8" height="10" rx="0.7" fill="currentColor" stroke="none"/><rect x="9.2" y="3" width="2.8" height="10" rx="0.7" fill="currentColor" stroke="none"/></svg>';
+function setPlayBtnState(playing) {
+  const btn = document.getElementById("btn-play-pause");
+  if (!btn) return;
+  btn.innerHTML = playing ? PAUSE_SVG : PLAY_SVG;
+  btn.setAttribute("aria-pressed", playing ? "true" : "false");
+  btn.setAttribute("aria-label", playing ? "Tạm dừng" : "Phát");
+}
+
 videoEl.addEventListener("play", () => {
-  document.getElementById("btn-play-pause").textContent = "⏸";
+  setPlayBtnState(true);
   syncAuxAudio(dubAudioEl, chkSyncDub.checked && state.masterWavPath);
   syncAuxAudio(bgNoVocalsEl, chkUseNoVocals.checked && state.noVocalsPath);
   startDelogoPlaybackLoop();
 });
 videoEl.addEventListener("pause", () => {
-  document.getElementById("btn-play-pause").textContent = "▶";
+  setPlayBtnState(false);
   dubAudioEl.pause();
   bgNoVocalsEl.pause();
   refreshDelogoCanvases();
 });
 videoEl.addEventListener("ended", () => {
-  document.getElementById("btn-play-pause").textContent = "▶";
+  setPlayBtnState(false);
 });
 videoEl.addEventListener("ratechange", () => {
   const rate = videoEl.playbackRate || 1.0;
@@ -1420,13 +1464,13 @@ window.addEventListener("keydown", (e) => {
       }
     }
   } else if (e.key === "[") {
-    if (state.videoClips.length > 0) {
-      e.preventDefault();
+    e.preventDefault();
+    if (!window.nleUI?.timeline?.trimSelectedToPlayhead?.("left") && state.videoClips.length > 0) {
       trimVideoStartToPlayhead();
     }
   } else if (e.key === "]") {
-    if (state.videoClips.length > 0) {
-      e.preventDefault();
+    e.preventDefault();
+    if (!window.nleUI?.timeline?.trimSelectedToPlayhead?.("right") && state.videoClips.length > 0) {
       trimVideoEndFromPlayhead();
     }
   } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "l") {
@@ -1489,8 +1533,11 @@ chkUseNoVocals.addEventListener("change", () => {
   "sub-mask-h",
   "sub-mask-always",
   "sub-blur-under",
+  "sub-words-per-line",
+  "sub-animation",
 ].forEach((id) => {
   const el = document.getElementById(id);
+  if (!el) return;
   el.addEventListener("input", () => {
     updateSubOverlayPreview();
     saveEditorPrefs();
@@ -1500,6 +1547,40 @@ chkUseNoVocals.addEventListener("change", () => {
     renderMultiTrackTimeline();
     saveEditorPrefs();
   });
+});
+
+document.getElementById("btn-preset-popup-2w")?.addEventListener("click", () => {
+  document.getElementById("hardsub-enabled").checked = true;
+  document.getElementById("sub-words-per-line").value = "2";
+  document.getElementById("sub-animation").value = "popup";
+  document.getElementById("sub-font").value = "Segoe UI";
+  document.getElementById("sub-size").value = "58";
+  document.getElementById("sub-bold").checked = true;
+  document.getElementById("sub-text-color").value = "#ffffff";
+  document.getElementById("sub-outline-color").value = "#000000";
+  document.getElementById("sub-pos-x").value = "50";
+  document.getElementById("sub-pos-y").value = "82";
+  document.getElementById("sub-bg-mode").value = "none";
+  updateSubOverlayPreview();
+  saveEditorPrefs();
+  appendLog("Đã áp dụng mẫu phụ đề: Pop-up 2 chữ / dòng.");
+});
+
+document.getElementById("btn-preset-standard")?.addEventListener("click", () => {
+  document.getElementById("hardsub-enabled").checked = true;
+  document.getElementById("sub-words-per-line").value = "0";
+  document.getElementById("sub-animation").value = "none";
+  document.getElementById("sub-font").value = "Segoe UI";
+  document.getElementById("sub-size").value = "44";
+  document.getElementById("sub-bold").checked = true;
+  document.getElementById("sub-text-color").value = "#ffffff";
+  document.getElementById("sub-outline-color").value = "#000000";
+  document.getElementById("sub-pos-x").value = "50";
+  document.getElementById("sub-pos-y").value = "88";
+  document.getElementById("sub-bg-mode").value = "band";
+  updateSubOverlayPreview();
+  saveEditorPrefs();
+  appendLog("Đã khôi phục mẫu phụ đề: Chuẩn 1 dòng.");
 });
 
 ["logo-enabled", "logo-position", "logo-scale", "logo-opacity", "logo-start", "logo-end"].forEach((id) => {
@@ -1619,7 +1700,7 @@ window.dubAppBridge = {
   onHistoryStatusChange: () => updateVideoToolButtons(),
   getPlayheadSec: () => state.playheadSec || 0,
   seekTo: (sec) => seekAll(sec),
-  setZoomPct: (pct) => setTimelineZoom(pct),
+  setZoomPct: (pct) => setTimelineZoom(pct, { fromTimeline: true }),
   splitMainAtPlayhead: () => splitVideoAtPlayhead(),
   selectLegacyVideoClip: (idx) => {
     state.selectedVideoClipIdx = idx;
@@ -1717,12 +1798,16 @@ function wireCapCutExportButton(btn, commandName, labelTag) {
       });
       setProgress(100, 100, `Đã đẩy dự án "${resp.draft_name}" sang CapCut!`);
       appendLog(`CapCut Draft${labelTag ? ` [${labelTag}]` : ""}: ${resp.draft_dir} (${resp.voice_clips} voice, ${resp.subtitle_cues} phụ đề)`);
+      const hasDelogo = (state.blurShapes || []).some((s) => s.enabled !== false);
+      const delogoNote = hasDelogo
+        ? `\n• Lưu ý Xóa Sub: CapCut Draft dùng video gốc (không tự tạo file _nosub.mp4 trung gian). Nếu cần MP4 thành phẩm đã xóa sub, hãy bấm Xuất Video.`
+        : "";
       alert(
         `Đã đẩy sang CapCut thành công!\n\n` +
         `Tên dự án: ${resp.draft_name}\n` +
         `• Voice AI: ${resp.voice_clips} clip\n` +
         `• Phụ đề: ${resp.subtitle_cues} câu\n` +
-        `• Thư mục: ${resp.draft_dir}\n\n` +
+        `• Thư mục: ${resp.draft_dir}${delogoNote}\n\n` +
         `(Nếu CapCut đang mở sẵn, hãy tắt mở lại CapCut để thấy dự án mới ở đầu danh sách.)`
       );
     } catch (e) {
@@ -2134,18 +2219,6 @@ function syncSelectionUI(switchTab = false) {
     delBtn.disabled = count === 0;
   }
 
-  document.querySelectorAll(".track-block.sub-clip[data-seg-idx]").forEach((el) => {
-    const idx = parseInt(el.dataset.segIdx, 10);
-    el.classList.toggle("selected-cue", state.selectedSubSet.has(idx));
-  });
-  document.querySelectorAll("#track-voice .track-block[data-seg-idx]").forEach((el) => {
-    const idx = parseInt(el.dataset.segIdx, 10);
-    el.classList.toggle("selected-cue", state.selectedVoiceSet.has(idx));
-  });
-  document.querySelectorAll(".track-block[data-clip-idx]").forEach((el) => {
-    const cIdx = parseInt(el.dataset.clipIdx, 10);
-    el.classList.toggle("selected-video-clip", cIdx === state.selectedVideoClipIdx);
-  });
   updateVideoToolButtons();
 
   // Highlight selected table rows
@@ -2434,26 +2507,35 @@ document.getElementById("btn-split-video").addEventListener("click", () => {
     splitVideoAtPlayhead();
   }
 });
-document.getElementById("btn-trim-start").addEventListener("click", trimVideoStartToPlayhead);
-document.getElementById("btn-trim-end").addEventListener("click", trimVideoEndFromPlayhead);
+document.getElementById("btn-trim-start").addEventListener("click", () => {
+  if (!window.nleUI?.timeline?.trimSelectedToPlayhead?.("left")) {
+    trimVideoStartToPlayhead();
+  }
+});
+document.getElementById("btn-trim-end").addEventListener("click", () => {
+  if (!window.nleUI?.timeline?.trimSelectedToPlayhead?.("right")) {
+    trimVideoEndFromPlayhead();
+  }
+});
 document.getElementById("btn-move-clip-left").addEventListener("click", () => moveSelectedVideoClip(-1));
 document.getElementById("btn-move-clip-right").addEventListener("click", () => moveSelectedVideoClip(1));
 document.getElementById("btn-append-video").addEventListener("click", appendVideosToTimeline);
 document.getElementById("btn-bake-video").addEventListener("click", bakeEditedVideoIfNeeded);
 
-// Multi-Track CapCut Timeline + Zoom + Ruler Scrubbing
-function setTimelineZoom(pct) {
-  state.zoomPct = Math.min(800, Math.max(25, Math.round(pct)));
+// AbsentMotion Canvas Timeline Zoom & Sync Bridge
+function setTimelineZoom(pct, { fromTimeline = false } = {}) {
+  state.zoomPct = Math.min(1200, Math.max(25, Math.round(pct)));
   const slider = document.getElementById("tl-zoom-slider");
   if (slider) {
     if (Number(slider.min || 100) > 25) slider.min = "25";
+    if (Number(slider.max || 800) < 1200) slider.max = "1200";
     slider.value = state.zoomPct;
   }
   const lbl = document.getElementById("tl-zoom-label");
   if (lbl) lbl.textContent = `${state.zoomPct}%`;
-  timelineCanvas.style.width = `${Math.max(100, state.zoomPct)}%`;
-  renderMultiTrackTimeline();
-  window.dispatchEvent(new CustomEvent("dub:zoom", { detail: { zoomPct: state.zoomPct } }));
+  if (!fromTimeline) {
+    window.dispatchEvent(new CustomEvent("dub:zoom", { detail: { zoomPct: state.zoomPct } }));
+  }
 }
 
 document.getElementById("tl-zoom-slider").addEventListener("input", (e) => {
@@ -2462,482 +2544,30 @@ document.getElementById("tl-zoom-slider").addEventListener("input", (e) => {
 document.getElementById("btn-zoom-in").addEventListener("click", () => setTimelineZoom(state.zoomPct + 50));
 document.getElementById("btn-zoom-out").addEventListener("click", () => setTimelineZoom(state.zoomPct - 50));
 document.getElementById("btn-zoom-fit").addEventListener("click", () => {
-  setTimelineZoom(100);
-  timelineLanesScroll.scrollLeft = 0;
+  if (window.nleUI?.timeline?.zoomToFit) {
+    window.nleUI.timeline.zoomToFit();
+  } else {
+    setTimelineZoom(100);
+  }
 });
 
-function renderTimelineRuler(total) {
-  timelineRuler.innerHTML = "";
-  const pxWidth = timelineCanvas.clientWidth || timelineLanesScroll.clientWidth || 900;
-  const targetStep = total / Math.max(4, pxWidth / 90);
-  const niceSteps = [1, 2, 5, 10, 15, 30, 60, 120, 300];
-  const majorStep = niceSteps.find((s) => s >= targetStep) || 300;
-  const minorStep = majorStep >= 10 ? majorStep / 5 : majorStep / 2;
-
-  for (let t = 0; t <= total; t += minorStep) {
-    const isMajor = Math.abs((t % majorStep)) < 0.001 || Math.abs((t % majorStep) - majorStep) < 0.001;
-    const tick = document.createElement("div");
-    tick.className = isMajor ? "ruler-tick major" : "ruler-tick";
-    tick.style.left = `${(t / total) * 100}%`;
-    if (isMajor) {
-      const lbl = document.createElement("span");
-      lbl.className = "ruler-label";
-      lbl.textContent = formatRulerTick(t);
-      tick.appendChild(lbl);
-    }
-    timelineRuler.appendChild(tick);
-  }
-}
-
 function renderMultiTrackTimeline() {
-  const total = getTimelineDuration();
-  document.getElementById("seg-count-pill").textContent = `${state.segments.length} câu`;
+  const segCountEl = document.getElementById("seg-count-pill");
+  if (segCountEl) segCountEl.textContent = `${state.segments.length} câu`;
   const renderedCount = state.segments.filter((s) => Boolean(s.wav_path)).length;
-  document.getElementById("timeline-stat-pill").textContent = state.masterWavPath
-    ? `Đã ghép ${renderedCount}/${state.segments.length} câu`
-    : `${renderedCount}/${state.segments.length} WAV`;
-
-  renderTimelineRuler(total);
-
-  trackSub.innerHTML = "";
-  trackOverlay.innerHTML = "";
-  trackVideo.innerHTML = "";
-  trackVoice.innerHTML = "";
-  trackAudio.innerHTML = "";
-
-  // Track 1 (Phụ đề) & Track 4 (OmniVoice)
-  state.segments.forEach((seg, idx) => {
-    const leftPct = Math.max(0, (seg.start_sec / total) * 100);
-    const widthPct = Math.max(0.25, ((seg.end_sec - seg.start_sec) / total) * 100);
-    const txt = (seg.translated_text || seg.original_text || "").trim();
-
-    if (!seg.hide_sub) {
-      const subClip = document.createElement("div");
-      subClip.className = `track-block sub-clip${state.selectedSubSet.has(idx) ? " selected-cue" : ""}`;
-      subClip.dataset.segIdx = idx;
-      subClip.dataset.track = "sub";
-      subClip.style.left = `${leftPct}%`;
-      subClip.style.width = `${widthPct}%`;
-      subClip.textContent = `#${seg.id} ${txt}`;
-      subClip.title = `#${seg.id} (${seg.start_sec.toFixed(1)}s → ${seg.end_sec.toFixed(1)}s): ${txt}`;
-      trackSub.appendChild(subClip);
-    }
-
-    if (!seg.hide_voice) {
-      const voiceClip = document.createElement("div");
-      let colorClass = "voice-gray";
-      if (seg.wav_path) {
-        colorClass = (seg.applied_speedup || 1.0) > 1.05 ? "voice-amber" : "voice-green";
-      }
-      const segDur = Math.max(0.05, (seg.end_sec || 0) - (seg.start_sec || 0));
-      const pctPerSec = (seg.start_sec > 0.01 && leftPct > 0)
-        ? (leftPct / seg.start_sec)
-        : (widthPct / segDur);
-      const vStart = Number.isFinite(seg.voice_start_sec) ? seg.voice_start_sec : seg.start_sec;
-      const vDur = (Number.isFinite(seg.final_dur) && seg.final_dur > 0.05) ? seg.final_dur : segDur;
-      const vLeftPct = seg.wav_path && Number.isFinite(pctPerSec) && pctPerSec > 0
-        ? Math.max(0, vStart * pctPerSec)
-        : leftPct;
-      const vWidthPct = seg.wav_path && Number.isFinite(pctPerSec) && pctPerSec > 0
-        ? Math.max(0.5, vDur * pctPerSec)
-        : widthPct;
-      const pulledSec = (seg.start_sec || 0) - vStart;
-      const isPulledEarly = Boolean(seg.wav_path) && pulledSec > 0.05;
-
-      voiceClip.className = `track-block ${colorClass}${state.selectedVoiceSet.has(idx) ? " selected-cue" : ""}`;
-      voiceClip.dataset.segIdx = idx;
-      voiceClip.dataset.track = "voice";
-      voiceClip.style.left = `${vLeftPct}%`;
-      voiceClip.style.width = `${vWidthPct}%`;
-      if (seg.wav_path) {
-        const speedLabel = `${(seg.applied_speedup || 1.0).toFixed(2)}x`;
-        voiceClip.textContent = isPulledEarly ? `Kéo sớm · ${speedLabel}` : speedLabel;
-        const earlyNote = isPulledEarly ? ` · Kéo sớm -${pulledSec.toFixed(2)}s` : "";
-        voiceClip.title = `Voice #${seg.id}: ${vStart.toFixed(2)}s -> ${(vStart + vDur).toFixed(2)}s (${vDur.toFixed(2)}s, Tua ${(seg.applied_speedup || 1).toFixed(2)}x${earlyNote})`;
-      } else {
-        voiceClip.textContent = `#${seg.id}`;
-        voiceClip.title = `Câu #${seg.id} chưa render OmniVoice`;
-      }
-      trackVoice.appendChild(voiceClip);
-    }
-  });
-
-  // Track 2: Blur Mask Shapes, Banner & Logo
-  const hs = getHardsubConfigFromUI();
-  const hasMedia = Boolean(state.videoPath || state.videoClips.length);
-  const hasVisibleSubs = state.segments.some((s) => !s.hide_sub);
-
-  (state.blurShapes || []).forEach((bs, bIdx) => {
-    const startS = Math.max(0, bs.start_sec || 0);
-    const endS = bs.end_sec && bs.end_sec > startS ? bs.end_sec : total;
-    const bClip = document.createElement("div");
-    bClip.className = `track-block blur-clip${bIdx === state.selectedBlurIdx ? " active-blur-clip" : ""}`;
-    bClip.style.left = `${Math.max(0, (startS / total) * 100)}%`;
-    bClip.style.width = `${Math.max(1.2, ((endS - startS) / total) * 100)}%`;
-    const sLabel = SHAPE_LABELS[bs.shape] || bs.shape;
-    bClip.textContent = `Blur #${bIdx + 1}: ${sLabel}${bs.enabled ? "" : " (tắt)"}`;
-    bClip.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      state.selectedBlurIdx = bIdx;
-      renderBlurInspector();
-      renderBlurShapesOverlay();
-      renderMultiTrackTimeline();
-      selectLayer("blur", true);
-    });
-    trackOverlay.appendChild(bClip);
-  });
-
-  if (hs.enabled && hs.bg_mode === "image" && hs.bg_image_path && hasMedia && (hasVisibleSubs || hs.mask_always)) {
-    const bClip = document.createElement("div");
-    bClip.className = "track-block banner-clip";
-    bClip.style.left = "0%";
-    bClip.style.width = "100%";
-    bClip.textContent = `Banner: ${hs.bg_image_path.split(/[/\\]/).pop()}`;
-    bClip.addEventListener("click", () => selectLayer("banner", true));
-    trackOverlay.appendChild(bClip);
+  const statEl = document.getElementById("timeline-stat-pill");
+  if (statEl) {
+    statEl.textContent = state.masterWavPath
+      ? `Đã ghép ${renderedCount}/${state.segments.length} câu`
+      : `${renderedCount}/${state.segments.length} WAV`;
   }
-  const logoEnabled = document.getElementById("logo-enabled").checked;
-  const logoPath = document.getElementById("logo-path").value;
-  if (logoEnabled && logoPath && hasMedia) {
-    const ls = numVal("logo-start", 0);
-    const le = numVal("logo-end", 0) > ls ? numVal("logo-end", total) : total;
-    const lClip = document.createElement("div");
-    lClip.className = "track-block logo-clip";
-    lClip.style.left = `${Math.max(0, (ls / total) * 100)}%`;
-    lClip.style.width = `${Math.max(1, ((le - ls) / total) * 100)}%`;
-    lClip.textContent = `Logo: ${logoPath.split(/[/\\]/).pop()}`;
-    lClip.addEventListener("click", () => selectLayer("logo", true));
-    trackOverlay.appendChild(lClip);
-  }
-
-  // Track 3: Interactive Multi-Clip Video Track (Click chọn, kéo 2 mép để Trim)
-  if (state.videoClips.length > 0) {
-    let accSec = 0;
-    state.videoClips.forEach((clip, cIdx) => {
-      const dur = Math.max(0.05, (clip.trim_end || 0) - (clip.trim_start || 0));
-      const leftPct = (accSec / total) * 100;
-      const widthPct = Math.max(0.6, (dur / total) * 100);
-      const fname = clip.source_path.split(/[/\\]/).pop();
-
-      const vClip = document.createElement("div");
-      vClip.className = `track-block video-clip${cIdx === state.selectedVideoClipIdx ? " selected-video-clip" : ""}`;
-      vClip.dataset.clipIdx = cIdx;
-      vClip.style.left = `${leftPct}%`;
-      vClip.style.width = `${widthPct}%`;
-      vClip.title = `Đoạn #${cIdx + 1}: ${fname} [${clip.trim_start.toFixed(1)}s -> ${clip.trim_end.toFixed(1)}s] (${dur.toFixed(1)}s)`;
-
-      const labelSpan = document.createElement("span");
-      labelSpan.style.overflow = "hidden";
-      labelSpan.style.textOverflow = "ellipsis";
-      labelSpan.textContent = `#${cIdx + 1} ${fname} (${dur.toFixed(1)}s)`;
-      vClip.appendChild(labelSpan);
-
-      const hLeft = document.createElement("div");
-      hLeft.className = "clip-trim-handle left";
-      hLeft.title = "Kéo để cắt phần đầu đoạn video";
-
-      const hRight = document.createElement("div");
-      hRight.className = "clip-trim-handle right";
-      hRight.title = "Kéo để cắt phần đuôi đoạn video";
-
-      const bindTrimHandle = (handleEl, side) => {
-        handleEl.addEventListener("pointerdown", (e) => {
-          e.stopPropagation();
-          e.preventDefault();
-          pushUndoSnapshot();
-          const startX = e.clientX;
-          const origS = clip.trim_start;
-          const origE = clip.trim_end;
-          const pxPerSec = (timelineCanvas.clientWidth || 800) / Math.max(1, total);
-
-          const onMove = (me) => {
-            const dSec = (me.clientX - startX) / Math.max(1, pxPerSec);
-            if (side === "left") {
-              clip.trim_start = +Math.min(origE - 0.2, Math.max(0, origS + dSec)).toFixed(2);
-            } else {
-              clip.trim_end = +Math.min(clip.source_duration || origE, Math.max(origS + 0.2, origE + dSec)).toFixed(2);
-            }
-            const curDur = Math.max(0.2, clip.trim_end - clip.trim_start);
-            labelSpan.textContent = `#${cIdx + 1} ${fname} (${curDur.toFixed(1)}s)`;
-            updateVideoToolButtons();
-          };
-          const onUp = async () => {
-            window.removeEventListener("pointermove", onMove);
-            window.removeEventListener("pointerup", onUp);
-            window.removeEventListener("pointercancel", onUp);
-            state.selectedVideoClipIdx = cIdx;
-            clearCueSelections();
-            await syncAfterVideoEdit(false, `Đã chỉnh độ dài đoạn #${cIdx + 1} [${clip.trim_start.toFixed(1)}s - ${clip.trim_end.toFixed(1)}s]`);
-          };
-          window.addEventListener("pointermove", onMove);
-          window.addEventListener("pointerup", onUp);
-          window.addEventListener("pointercancel", onUp);
-        });
-      };
-
-      bindTrimHandle(hLeft, "left");
-      bindTrimHandle(hRight, "right");
-      vClip.appendChild(hLeft);
-      vClip.appendChild(hRight);
-
-      vClip.addEventListener("click", (e) => {
-        if (e.target.classList.contains("clip-trim-handle")) return;
-        e.stopPropagation();
-        clearCueSelections();
-        state.selectedCueIdx = -1;
-        state.selectedVideoClipIdx = cIdx;
-        syncSelectionUI(false);
-      });
-
-      trackVideo.appendChild(vClip);
-      accSec += dur;
-    });
-  } else if (state.videoPath) {
-    const vDur = state.probe.duration_sec || total;
-    const vClip = document.createElement("div");
-    vClip.className = "track-block video-clip";
-    vClip.style.left = "0%";
-    vClip.style.width = `${Math.min(100, (vDur / total) * 100)}%`;
-    vClip.textContent = `🎬 ${state.videoPath.split(/[/\\]/).pop()} (${state.probe.width}x${state.probe.height})`;
-    trackVideo.appendChild(vClip);
-  }
-
-  // Track 5: Background Audio / HDemucs / Extra Tracks
-  if (state.videoPath || state.noVocalsPath) {
-    const origClip = document.createElement("div");
-    origClip.className = "track-block audio-orig";
-    origClip.style.left = "0%";
-    origClip.style.width = "100%";
-    origClip.textContent = chkUseNoVocals.checked && state.noVocalsPath
-      ? "✨ Nền SFX đã tách giọng Trung (Vocal AI)"
-      : "🔊 Âm thanh gốc Video";
-    origClip.addEventListener("click", () => activateRightTab("audio"));
-    trackAudio.appendChild(origClip);
-  }
-  state.extraAudios.forEach((tr) => {
-    const sPct = Math.min(98, Math.max(0, (tr.start_sec / total) * 100));
-    const aClip = document.createElement("div");
-    aClip.className = "track-block audio-extra";
-    aClip.style.left = `${sPct}%`;
-    aClip.style.width = `${Math.max(8, 100 - sPct)}%`;
-    aClip.textContent = `🎵 ${tr.path.split(/[/\\]/).pop()}`;
-    aClip.addEventListener("click", () => activateRightTab("audio"));
-    trackAudio.appendChild(aClip);
-  });
 
   updatePlayheadVisuals();
   if (!state._applyingHistory) {
     window.editorStore?.commitLegacyCheckpoint?.(getLegacySnapshotForStore());
   }
+  window.nleUI?.timeline?.render?.();
 }
-
-// Timeline Ruler & Playhead Scrubbing
-(() => {
-  let scrubbing = false;
-  function scrubAtClientX(clientX) {
-    const rect = timelineCanvas.getBoundingClientRect();
-    if (rect.width <= 0) return;
-    const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
-    seekAll(ratio * getTimelineDuration());
-  }
-  [timelineRuler, timelinePlayheadHandle].forEach((el) => {
-    el.addEventListener("pointerdown", (e) => {
-      scrubbing = true;
-      el.setPointerCapture(e.pointerId);
-      scrubAtClientX(e.clientX);
-      e.preventDefault();
-    });
-    el.addEventListener("pointermove", (e) => {
-      if (scrubbing) scrubAtClientX(e.clientX);
-    });
-    const end = () => { scrubbing = false; };
-    el.addEventListener("pointerup", end);
-    el.addEventListener("pointercancel", end);
-  });
-})();
-
-// Timeline Marquee Drag-Select & Clip Multi-Select
-(() => {
-  let dragState = null;
-
-  function onPointerMove(e) {
-    if (!dragState) return;
-    const rect = timelineCanvas.getBoundingClientRect();
-    const curX = Math.min(rect.width, Math.max(0, e.clientX - rect.left));
-    const curY = Math.min(rect.height, Math.max(22, e.clientY - rect.top));
-    const dx = curX - dragState.startX;
-    const dy = curY - dragState.startY;
-
-    if (!dragState.marqueeActive && Math.hypot(dx, dy) > 5) {
-      dragState.marqueeActive = true;
-      timelineMarquee.classList.remove("hidden");
-    }
-    if (!dragState.marqueeActive) return;
-
-    const minX = Math.min(dragState.startX, curX);
-    const maxX = Math.max(dragState.startX, curX);
-    const minY = Math.min(dragState.startY, curY);
-    const maxY = Math.max(dragState.startY, curY);
-
-    timelineMarquee.style.left = `${minX}px`;
-    timelineMarquee.style.top = `${minY}px`;
-    timelineMarquee.style.width = `${Math.max(2, maxX - minX)}px`;
-    timelineMarquee.style.height = `${Math.max(2, maxY - minY)}px`;
-
-    const total = getTimelineDuration();
-    const tMin = (minX / Math.max(1, rect.width)) * total;
-    const tMax = (maxX / Math.max(1, rect.width)) * total;
-
-    const subTop = trackSub.offsetTop;
-    const subBot = subTop + trackSub.offsetHeight;
-    const voiceTop = trackVoice.offsetTop;
-    const voiceBot = voiceTop + trackVoice.offsetHeight;
-    const hitsSub = !(maxY < subTop || minY > subBot);
-    const hitsVoice = !(maxY < voiceTop || minY > voiceBot);
-
-    const nextSubSet = new Set(dragState.baseSubSet);
-    const nextVoiceSet = new Set(dragState.baseVoiceSet);
-
-    state.segments.forEach((seg, idx) => {
-      if (seg.end_sec < tMin || seg.start_sec > tMax) return;
-      if (state.linkSubVoice && (hitsSub || hitsVoice)) {
-        if (!seg.hide_sub) nextSubSet.add(idx);
-        if (!seg.hide_voice) nextVoiceSet.add(idx);
-      } else {
-        if (hitsSub && !seg.hide_sub) nextSubSet.add(idx);
-        if (hitsVoice && !seg.hide_voice) nextVoiceSet.add(idx);
-      }
-    });
-
-    if (!state.linkSubVoice) {
-      if (hitsVoice && !hitsSub) state.lastClickedTrack = "voice";
-      else if (hitsSub && !hitsVoice) state.lastClickedTrack = "sub";
-    }
-
-    state.selectedVideoClipIdx = -1;
-    state.selectedSubSet = nextSubSet;
-    state.selectedVoiceSet = nextVoiceSet;
-    const firstSelected = getUnionCueArray()[0];
-    state.selectedCueIdx = Number.isInteger(firstSelected) ? firstSelected : -1;
-    syncSelectionUI(false);
-  }
-
-  function onPointerUp(e) {
-    window.removeEventListener("pointermove", onPointerMove);
-    window.removeEventListener("pointerup", onPointerUp);
-    window.removeEventListener("pointercancel", onPointerUp);
-    if (!dragState) return;
-
-    const st = dragState;
-    dragState = null;
-    timelineMarquee.classList.add("hidden");
-
-    if (st.marqueeActive) {
-      return;
-    }
-
-    // Handle click (not dragged)
-    if (st.clickedSegEl) {
-      const idx = parseInt(st.clickedSegEl.dataset.segIdx, 10);
-      const trackKind = st.clickedSegEl.dataset.track === "voice" ? "voice" : "sub";
-      if (!Number.isInteger(idx) || !state.segments[idx]) return;
-      state.lastClickedTrack = trackKind;
-
-      if (e.shiftKey && state.selectedCueIdx >= 0) {
-        state.selectedVideoClipIdx = -1;
-        const a = Math.min(state.selectedCueIdx, idx);
-        const b = Math.max(state.selectedCueIdx, idx);
-        if (!(e.ctrlKey || e.metaKey)) clearCueSelections();
-        for (let i = a; i <= b; i++) {
-          const seg = state.segments[i];
-          if (!seg) continue;
-          if (state.linkSubVoice) {
-            if (!seg.hide_sub) state.selectedSubSet.add(i);
-            if (!seg.hide_voice) state.selectedVoiceSet.add(i);
-          } else if (trackKind === "voice") {
-            if (!seg.hide_voice) state.selectedVoiceSet.add(i);
-          } else {
-            if (!seg.hide_sub) state.selectedSubSet.add(i);
-          }
-        }
-        state.selectedCueIdx = idx;
-        syncSelectionUI(false);
-      } else if (e.ctrlKey || e.metaKey) {
-        state.selectedVideoClipIdx = -1;
-        const targetSet = trackKind === "voice" ? state.selectedVoiceSet : state.selectedSubSet;
-        const wasSel = state.linkSubVoice
-          ? (state.selectedSubSet.has(idx) || state.selectedVoiceSet.has(idx))
-          : targetSet.has(idx);
-        const seg = state.segments[idx];
-        if (wasSel) {
-          if (state.linkSubVoice) {
-            state.selectedSubSet.delete(idx);
-            state.selectedVoiceSet.delete(idx);
-          } else {
-            targetSet.delete(idx);
-          }
-          const rest = getUnionCueArray();
-          state.selectedCueIdx = rest.length ? rest[0] : -1;
-        } else {
-          if (state.linkSubVoice) {
-            if (!seg.hide_sub) state.selectedSubSet.add(idx);
-            if (!seg.hide_voice) state.selectedVoiceSet.add(idx);
-          } else {
-            targetSet.add(idx);
-          }
-          state.selectedCueIdx = idx;
-        }
-        syncSelectionUI(false);
-      } else {
-        selectCueOnTrack(idx, trackKind, true);
-        seekAll(state.segments[idx].start_sec + 0.02);
-      }
-      return;
-    }
-
-    if (!st.clickedOtherEl) {
-      // Clicked empty space on timeline tracks: clear selection & seek
-      state.selectedVideoClipIdx = -1;
-      clearCueSelections();
-      state.selectedCueIdx = -1;
-      syncSelectionUI(false);
-      const rect = timelineCanvas.getBoundingClientRect();
-      if (rect.width > 0) {
-        const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
-        seekAll(ratio * getTimelineDuration());
-      }
-    }
-  }
-
-  timelineCanvas.addEventListener("pointerdown", (e) => {
-    if (e.button !== 0) return;
-    if (
-      e.target.closest("#timeline-ruler") ||
-      e.target.closest("#timeline-playhead-handle") ||
-      e.target.closest(".clip-trim-handle")
-    ) {
-      return;
-    }
-
-    const rect = timelineCanvas.getBoundingClientRect();
-    const startX = Math.min(rect.width, Math.max(0, e.clientX - rect.left));
-    const startY = Math.min(rect.height, Math.max(22, e.clientY - rect.top));
-
-    dragState = {
-      startX,
-      startY,
-      marqueeActive: false,
-      baseSubSet: e.ctrlKey || e.metaKey ? new Set(state.selectedSubSet) : new Set(),
-      baseVoiceSet: e.ctrlKey || e.metaKey ? new Set(state.selectedVoiceSet) : new Set(),
-      clickedSegEl: e.target.closest(".track-block[data-seg-idx]"),
-      clickedOtherEl: e.target.closest(".video-clip, .blur-clip, .banner-clip, .logo-clip, .audio-orig, .audio-extra"),
-    };
-
-    window.addEventListener("pointermove", onPointerMove);
-    window.addEventListener("pointerup", onPointerUp);
-    window.addEventListener("pointercancel", onPointerUp);
-  });
-})();
 
 // Full Editable Subtitle Table
 function renderSubtitleTable() {
@@ -2980,6 +2610,7 @@ function renderSubtitleTable() {
       <td class="mono">${seg.id}</td>
       <td><input class="time-input" type="number" step="0.05" value="${seg.start_sec.toFixed(2)}" data-field="start" /></td>
       <td><input class="time-input" type="number" step="0.05" value="${seg.end_sec.toFixed(2)}" data-field="end" /></td>
+      <td><select class="cell-speaker-select" data-field="speaker"></select></td>
       <td><textarea class="cell-text" data-field="orig"></textarea></td>
       <td><textarea class="cell-text" data-field="trans"></textarea></td>
       <td>${statusHtml}</td>
@@ -2991,6 +2622,32 @@ function renderSubtitleTable() {
         </div>
       </td>
     `;
+
+    const spkSelect = tr.querySelector('[data-field="speaker"]');
+    if (spkSelect) {
+      const curSpk = (seg.speaker || "").trim();
+      const opts = [""];
+      (state.voicePresets || []).forEach((vp) => {
+        const n = (vp.name || "").trim();
+        if (n && !opts.some((x) => x.toLowerCase() === n.toLowerCase())) opts.push(n);
+      });
+      if (curSpk && !opts.some((x) => x.toLowerCase() === curSpk.toLowerCase())) {
+        opts.push(curSpk);
+      }
+      opts.forEach((name) => {
+        const o = document.createElement("option");
+        o.value = name;
+        o.textContent = name || "Mặc định";
+        if ((curSpk || "").toLowerCase() === name.toLowerCase()) o.selected = true;
+        spkSelect.appendChild(o);
+      });
+      spkSelect.addEventListener("change", (e) => {
+        const v = (e.target.value || "").trim();
+        state.segments[idx].speaker = v || null;
+        renderVoicePresetsUI();
+        scheduleSyncSegments();
+      });
+    }
 
     tr.querySelector('[data-field="orig"]').value = seg.original_text;
     tr.querySelector('[data-field="trans"]').value = seg.translated_text;
@@ -3152,7 +2809,37 @@ document.getElementById("btn-split-sub").addEventListener("click", async () => {
 document.getElementById("btn-load-srt").addEventListener("click", async () => {
   const picked = await open({ multiple: false, filters: [{ name: "SRT", extensions: ["srt", "txt"] }] });
   if (!picked) return;
-  state.segments = await invoke("import_srt_file", { path: picked });
+  const imported = await invoke("import_srt_file", { path: picked });
+  if (state.segments.length && imported.length === state.segments.length) {
+    const hasDiffTime = imported.some(
+      (s, i) =>
+        Math.abs((s.start_sec || 0) - (state.segments[i].start_sec || 0)) > 0.25 ||
+        Math.abs((s.end_sec || 0) - (state.segments[i].end_sec || 0)) > 0.25
+    );
+    if (
+      hasDiffTime &&
+      confirm(
+        `Project đang có ${state.segments.length} câu phụ đề gốc, nhưng file SRT mới có timecode bị lệch.\n\nBấm OK để GIỮ NGUYÊN timecode gốc của project và chỉ cập nhật lời thoại + nhân vật từ file mới.\nBấm Cancel để dùng timecode của file mới.`
+      )
+    ) {
+      state.segments = state.segments.map((orig, idx) => {
+        const imp = imported[idx];
+        const newText = (imp.translated_text || imp.original_text || "").trim();
+        return {
+          ...orig,
+          translated_text: newText || orig.translated_text,
+          speaker: imp.speaker || orig.speaker,
+        };
+      });
+      updateMasterWav(null);
+      renderSubtitleTable();
+      renderMultiTrackTimeline();
+      selectCue(state.segments.length ? 0 : -1, false);
+      appendLog("Đã nạp lời dịch & phân vai từ SRT mới nhưng giữ nguyên timecode gốc của project.");
+      return;
+    }
+  }
+  state.segments = imported;
   updateMasterWav(null);
   renderSubtitleTable();
   renderMultiTrackTimeline();
@@ -3241,6 +2928,7 @@ function buildVoiceProfilePayload() {
     batch_size: parseInt(document.getElementById("omni-batch-size").value, 10) || 4,
     base_speed: numVal("omni-speed", 1.0),
     language: document.getElementById("omni-language").value || "vi",
+    voice_presets: state.voicePresets || [],
   };
 }
 
@@ -3333,6 +3021,7 @@ function buildOmniConfig() {
     tts_engine: document.getElementById("omni-tts-engine")?.value || "omnivoice",
     num_step: parseInt(document.getElementById("omni-num-step").value, 10) || 18,
     batch_size: parseInt(document.getElementById("omni-batch-size").value, 10) || 4,
+    voice_presets: state.voicePresets || [],
   };
 }
 
@@ -3422,6 +3111,99 @@ document.getElementById("btn-restitch").addEventListener("click", async () => {
     alert(`Lỗi ghép timeline: ${e}`);
   }
 });
+
+// Custom Paragraph TTS (Đọc đoạn văn riêng)
+(() => {
+  const txtEl = document.getElementById("custom-tts-text");
+  const spkEl = document.getElementById("custom-tts-speaker");
+  const pauseEl = document.getElementById("custom-tts-pause");
+  const btnRun = document.getElementById("btn-custom-tts-run");
+  const btnSave = document.getElementById("btn-custom-tts-save");
+  const btnAddTl = document.getElementById("btn-custom-tts-add-tl");
+  const statusEl = document.getElementById("custom-tts-status");
+  const playerEl = document.getElementById("custom-tts-player");
+  if (!btnRun || !txtEl) return;
+
+  btnRun.addEventListener("click", async () => {
+    const text = (txtEl.value || "").trim();
+    if (!text) return alert("Hãy nhập đoạn văn cần đọc trước!");
+    let cfg;
+    try {
+      cfg = buildOmniConfig();
+    } catch (e) {
+      return alert(e.message || String(e));
+    }
+
+    btnRun.disabled = true;
+    const oldLabel = btnRun.textContent;
+    btnRun.textContent = "Đang đọc...";
+    if (statusEl) statusEl.textContent = "Đang khởi tạo giọng đọc...";
+    beginProgress("Đang đọc đoạn văn riêng...");
+
+    try {
+      const pauseMs = Math.max(0, Math.min(2000, parseInt(pauseEl?.value || "220", 10) || 220));
+      const resp = await invoke("render_custom_paragraph_tts", {
+        text,
+        speaker: spkEl?.value || null,
+        pauseMs,
+        config: cfg,
+      });
+      state.customTtsWavPath = resp.wav_path || "";
+      if (playerEl && state.customTtsWavPath) {
+        playerEl.src = `${convertFileSrc(state.customTtsWavPath)}?t=${Date.now()}`;
+        playerEl.play().catch(() => {});
+      }
+      if (btnSave) btnSave.disabled = !state.customTtsWavPath;
+      if (btnAddTl) btnAddTl.disabled = !state.customTtsWavPath;
+      const summary = `Xong ${resp.sentence_count} câu • Dài ${Number(resp.duration_sec || 0).toFixed(1)}s (render ${Number(resp.elapsed_sec || 0).toFixed(1)}s)`;
+      if (statusEl) statusEl.textContent = summary;
+      setProgress(100, 100, summary);
+      appendLog(`[Custom TTS] ${summary} -> ${state.customTtsWavPath}`);
+    } catch (e) {
+      if (statusEl) statusEl.textContent = `Lỗi: ${e}`;
+      setProgress(0, 100, `Lỗi TTS đoạn văn: ${e}`);
+      alert(`Lỗi đọc đoạn văn: ${e}`);
+    } finally {
+      btnRun.disabled = false;
+      btnRun.textContent = oldLabel;
+      refreshSystemStatus();
+    }
+  });
+
+  btnSave?.addEventListener("click", async () => {
+    if (!state.customTtsWavPath) return;
+    const outPath = await save({
+      defaultPath: "doc_van_ban_tts.wav",
+      filters: [{ name: "WAV Audio", extensions: ["wav"] }],
+    });
+    if (!outPath) return;
+    try {
+      const saved = await invoke("export_audio_file", {
+        srcPath: state.customTtsWavPath,
+        dstPath: outPath,
+      });
+      setProgress(100, 100, `Đã lưu file WAV: ${saved}`);
+      appendLog(`Đã lưu TTS đoạn văn ra: ${saved}`);
+    } catch (e) {
+      alert(`Lỗi lưu WAV: ${e}`);
+    }
+  });
+
+  btnAddTl?.addEventListener("click", async () => {
+    if (!state.customTtsWavPath) return;
+    state.extraAudios.push({
+      id: `tts_${Date.now()}`,
+      path: state.customTtsWavPath,
+      volume: 1.0,
+      start_sec: +(state.playheadSec || 0).toFixed(2),
+      loop_track: false,
+    });
+    renderExtraAudios();
+    renderMultiTrackTimeline();
+    await persistProjectMeta();
+    setProgress(100, 100, `Đã chèn audio TTS vào Timeline tại ${(state.playheadSec || 0).toFixed(1)}s`);
+  });
+})();
 
 document.getElementById("btn-release-vram").addEventListener("click", async () => {
   const msg = await invoke("release_vram");
@@ -3710,6 +3492,8 @@ const editorValueIds = [
   "sub-pos-x",
   "sub-pos-y",
   "sub-bg-mode",
+  "sub-words-per-line",
+  "sub-animation",
   "sub-banner-path",
   "sub-banner-scale",
   "sub-banner-x",
@@ -3880,6 +3664,384 @@ document.getElementById("btn-rename-proj").addEventListener("click", async () =>
   await renderProjectModalList();
 });
 
+// YouTube / Bilibili Downloader Controller (Ytdl.py integration)
+(() => {
+  const modal = document.getElementById("ytdl-modal");
+  if (!modal) return;
+  const urlEl = document.getElementById("ytdl-url");
+  const resEl = document.getElementById("ytdl-res");
+  const fpsEl = document.getElementById("ytdl-fps");
+  const outModeEl = document.getElementById("ytdl-output-mode");
+  const cookieEl = document.getElementById("ytdl-cookie-mode");
+  const outDirEl = document.getElementById("ytdl-out-dir");
+  const thumbEl = document.getElementById("ytdl-thumb");
+  const titleEl = document.getElementById("ytdl-title");
+  const subEl = document.getElementById("ytdl-sub");
+  const pillEl = document.getElementById("ytdl-platform-pill");
+  const statusEl = document.getElementById("ytdl-status");
+  const barEl = document.getElementById("ytdl-progress-bar");
+  const btnProbe = document.getElementById("btn-ytdl-probe");
+  const btnDlOnly = document.getElementById("btn-ytdl-download-only");
+  const btnDlOpen = document.getElementById("btn-ytdl-download-open");
+
+  let probedFormats = [];
+  let ytdlBusy = false;
+
+  const setBusy = (busy) => {
+    ytdlBusy = busy;
+    if (btnProbe) btnProbe.disabled = busy;
+    if (btnDlOnly) btnDlOnly.disabled = busy;
+    if (btnDlOpen) btnDlOpen.disabled = busy;
+  };
+
+  const extractUrlFromText = (raw) => {
+    const txt = (raw || "").trim();
+    const m = txt.match(/https?:\/\/[^\s"'<>]+/);
+    return m ? m[0].replace(/[.,;!?)\]}"]+$/, "") : txt;
+  };
+
+  const setPlatform = (raw) => {
+    const low = extractUrlFromText(raw).toLowerCase();
+    if (low.includes("bilibili.com") || low.includes("b23.tv")) {
+      pillEl.textContent = "BILIBILI";
+      pillEl.className = "pill pill-accent";
+    } else if (low.includes("douyin.com") || low.includes("iesdouyin.com")) {
+      pillEl.textContent = "DOUYIN";
+      pillEl.className = "pill pill-warn";
+    } else if (low.includes("tiktok.com")) {
+      pillEl.textContent = "TIKTOK";
+      pillEl.className = "pill pill-accent";
+    } else if (low.includes("youtube.com") || low.includes("youtu.be")) {
+      pillEl.textContent = "YOUTUBE";
+      pillEl.className = "pill pill-err";
+    } else if (low.startsWith("http")) {
+      pillEl.textContent = "MEDIA";
+      pillEl.className = "pill pill-ok";
+    } else {
+      pillEl.textContent = "READY";
+      pillEl.className = "pill pill-muted";
+    }
+  };
+
+  const syncFpsOptions = () => {
+    const selHeight = parseInt(resEl.value, 10);
+    const fmt = probedFormats.find((f) => Number(f.height) === selHeight);
+    const fpsList = fmt && Array.isArray(fmt.fps_list) && fmt.fps_list.length ? fmt.fps_list : [60, 30];
+    fpsEl.innerHTML = "";
+    fpsList.forEach((f) => {
+      const opt = document.createElement("option");
+      opt.value = String(f);
+      opt.textContent = String(f);
+      fpsEl.appendChild(opt);
+    });
+  };
+
+  const initDir = async () => {
+    const saved = localStorage.getItem("ckh_ytdl_dir");
+    if (saved) {
+      outDirEl.value = saved;
+    } else {
+      try {
+        outDirEl.value = await invoke("get_default_ytdl_dir");
+      } catch (_) {}
+    }
+  };
+
+  document.getElementById("btn-open-ytdl")?.addEventListener("click", async () => {
+    modal.classList.remove("hidden");
+    await initDir();
+    urlEl?.focus();
+  });
+
+  document.getElementById("btn-close-ytdl")?.addEventListener("click", () => {
+    modal.classList.add("hidden");
+  });
+
+  modal.addEventListener("click", (e) => {
+    if (e.target === modal && !ytdlBusy) modal.classList.add("hidden");
+  });
+
+  urlEl?.addEventListener("input", () => setPlatform(urlEl.value));
+
+  document.getElementById("btn-ytdl-paste")?.addEventListener("click", async () => {
+    try {
+      const txt = await navigator.clipboard.readText();
+      if (txt) {
+        urlEl.value = extractUrlFromText(txt);
+        setPlatform(urlEl.value);
+      }
+    } catch (e) {
+      statusEl.textContent = `Không đọc được clipboard: ${e}`;
+    }
+  });
+
+  document.getElementById("btn-ytdl-pick-dir")?.addEventListener("click", async () => {
+    const dir = await open({ directory: true, defaultPath: outDirEl.value || undefined });
+    if (dir) {
+      outDirEl.value = dir;
+      localStorage.setItem("ckh_ytdl_dir", dir);
+    }
+  });
+
+  btnProbe?.addEventListener("click", async () => {
+    if (ytdlBusy) return;
+    const url = extractUrlFromText(urlEl.value);
+    if (!url) return alert("Vui lòng dán link YouTube / Douyin / Bilibili!");
+    urlEl.value = url;
+    setPlatform(url);
+    setBusy(true);
+    statusEl.textContent = "Đang phân tích link và lấy danh sách chất lượng...";
+    barEl.style.width = "18%";
+    try {
+      const info = await invoke("probe_online_video", {
+        url,
+        cookieMode: cookieEl.value || "auto",
+      });
+      titleEl.textContent = info.title || "Video";
+      const durMin = Math.floor((info.duration_sec || 0) / 60);
+      const durSec = Math.floor((info.duration_sec || 0) % 60);
+      const durStr = `${String(durMin).padStart(2, "0")}:${String(durSec).padStart(2, "0")}`;
+      subEl.textContent = `${info.uploader || info.platform} • ${durStr} • ${(info.formats || []).length} mức chất lượng`;
+      if (info.thumbnail) {
+        thumbEl.src = info.thumbnail;
+        thumbEl.classList.remove("hidden");
+      } else {
+        thumbEl.classList.add("hidden");
+      }
+      probedFormats = info.formats || [];
+      resEl.innerHTML = "";
+      if (probedFormats.length) {
+        probedFormats.forEach((f) => {
+          const opt = document.createElement("option");
+          opt.value = String(f.height);
+          opt.textContent = f.label;
+          resEl.appendChild(opt);
+        });
+      } else {
+        const opt = document.createElement("option");
+        opt.value = "1080";
+        opt.textContent = "1080p (Tự động)";
+        resEl.appendChild(opt);
+      }
+      syncFpsOptions();
+      barEl.style.width = "100%";
+      statusEl.textContent = "Phân tích xong. Chọn chất lượng rồi bấm Tải.";
+    } catch (e) {
+      barEl.style.width = "0%";
+      statusEl.textContent = `Lỗi phân tích: ${e}`;
+      alert(`Lỗi phân tích link: ${e}`);
+    } finally {
+      setBusy(false);
+    }
+  });
+
+  resEl?.addEventListener("change", syncFpsOptions);
+
+  listen("dub://progress", (event) => {
+    const p = event.payload;
+    if (p && p.stage === "ytdl") {
+      const pct = Math.min(100, Math.max(0, Math.round((p.done / Math.max(1, p.total)) * 100)));
+      barEl.style.width = `${pct}%`;
+      if (p.message) statusEl.textContent = p.message;
+    }
+  });
+
+  async function runDownload(openInProject) {
+    if (ytdlBusy) return;
+    const url = extractUrlFromText(urlEl.value);
+    if (!url) return alert("Vui lòng nhập link YouTube / Douyin / Bilibili!");
+    urlEl.value = url;
+    const outDir = outDirEl.value.trim();
+    if (outDir) localStorage.setItem("ckh_ytdl_dir", outDir);
+    setBusy(true);
+    barEl.style.width = "5%";
+    statusEl.textContent = "Đang khởi tạo tải video...";
+    try {
+      const res = await invoke("download_online_video", {
+        url,
+        outDir: outDir || null,
+        height: parseInt(resEl.value, 10) || 1080,
+        fps: parseInt(fpsEl.value, 10) || 60,
+        outputMode: outModeEl.value || "mp4_aac",
+        cookieMode: cookieEl.value || "auto",
+      });
+      barEl.style.width = "100%";
+      statusEl.textContent = `Tải xong: ${res.filepath}`;
+      appendLog(`Đã tải video online: ${res.filepath}`);
+      if (openInProject && res.filepath) {
+        modal.classList.add("hidden");
+        await attachMediaToCurrentProject(res.filepath);
+      } else {
+        alert(`Tải video thành công!\n${res.filepath}`);
+      }
+    } catch (e) {
+      barEl.style.width = "0%";
+      statusEl.textContent = `Lỗi tải video: ${e}`;
+      alert(`Lỗi tải video: ${e}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  btnDlOnly?.addEventListener("click", () => runDownload(false));
+  btnDlOpen?.addEventListener("click", () => runDownload(true));
+})();
+
+// Fixed Named Voice Presets & Multi-Speaker Assignment
+function renderVoicePresetsUI() {
+  const listEl = document.getElementById("voice-presets-list");
+  const bulkSel = document.getElementById("bulk-speaker-select");
+  const customTtsSel = document.getElementById("custom-tts-speaker");
+  const presets = Array.isArray(state.voicePresets) ? state.voicePresets : [];
+
+  [
+    { el: bulkSel, defaultLabel: "Mặc định" },
+    { el: customTtsSel, defaultLabel: "Giọng mẫu chính" },
+  ].forEach(({ el, defaultLabel }) => {
+    if (!el) return;
+    const prev = el.value || "";
+    el.innerHTML = `<option value="">${defaultLabel}</option>`;
+    presets.forEach((vp) => {
+      const opt = document.createElement("option");
+      opt.value = vp.name;
+      opt.textContent = vp.name;
+      if (prev.toLowerCase() === (vp.name || "").toLowerCase()) opt.selected = true;
+      el.appendChild(opt);
+    });
+  });
+
+  if (!listEl) return;
+  listEl.innerHTML = "";
+  if (!presets.length) {
+    const empty = document.createElement("div");
+    empty.className = "small-muted";
+    empty.style.fontSize = "10.5px";
+    empty.textContent = "Chưa lưu tên voice nào. Nhập tên & chọn file mẫu bên dưới.";
+    listEl.appendChild(empty);
+  } else {
+    presets.forEach((vp, idx) => {
+      const row = document.createElement("div");
+      row.className = "blur-item-row";
+      const fileLabel = (vp.ref_audio_path || "").split(/[/\\]/).pop() || "Chưa có file";
+      row.innerHTML = `
+        <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${vp.ref_audio_path || ""}">
+          <strong>${vp.name}</strong> <span class="small-muted">(${fileLabel} · ${Number(vp.base_speed || 1).toFixed(2)}x)</span>
+        </span>
+        <span style="display:flex;gap:4px;flex-shrink:0;">
+          <button class="btn-mini btn-vp-load" type="button" title="Nạp để sửa">Sửa</button>
+          <button class="btn-mini btn-danger-mini btn-vp-del" type="button" title="Xóa voice">✕</button>
+        </span>
+      `;
+      row.querySelector(".btn-vp-load").addEventListener("click", () => {
+        document.getElementById("vp-name").value = vp.name || "";
+        document.getElementById("vp-audio-path").value = vp.ref_audio_path || "";
+        document.getElementById("vp-speed").value = vp.base_speed ?? 1.0;
+      });
+      row.querySelector(".btn-vp-del").addEventListener("click", async () => {
+        state.voicePresets.splice(idx, 1);
+        renderVoicePresetsUI();
+        renderSubtitleTable();
+        await persistVoiceProfile();
+      });
+      listEl.appendChild(row);
+    });
+  }
+
+  // Show any [Tag] speakers found in SRT that are not yet saved in voicePresets
+  const savedSet = new Set(presets.map((p) => (p.name || "").trim().toLowerCase()));
+  const unmapped = [];
+  (state.segments || []).forEach((s) => {
+    const sp = (s.speaker || "").trim();
+    if (sp && !savedSet.has(sp.toLowerCase()) && !unmapped.some((x) => x.toLowerCase() === sp.toLowerCase())) {
+      unmapped.push(sp);
+    }
+  });
+  if (unmapped.length) {
+    const note = document.createElement("div");
+    note.className = "small-muted";
+    note.style.cssText = "font-size:10.5px;display:flex;flex-wrap:wrap;gap:4px;align-items:center;margin-top:2px;";
+    note.innerHTML = `<span>Thẻ SRT chưa gán file:</span>`;
+    unmapped.forEach((sp) => {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "btn btn-mini";
+      chip.textContent = `+ ${sp}`;
+      chip.title = `Điền "${sp}" vào ô Tên voice để chọn file mẫu cố định`;
+      chip.addEventListener("click", () => {
+        document.getElementById("vp-name").value = sp;
+        document.getElementById("vp-name").focus();
+      });
+      note.appendChild(chip);
+    });
+    listEl.appendChild(note);
+  }
+}
+
+document.getElementById("btn-vp-pick")?.addEventListener("click", async () => {
+  const picked = await open({
+    multiple: false,
+    filters: [{ name: "Audio/Video", extensions: ["wav", "mp3", "m4a", "flac", "mp4"] }],
+  });
+  if (picked) document.getElementById("vp-audio-path").value = picked;
+});
+
+document.getElementById("btn-vp-use-current")?.addEventListener("click", () => {
+  const cur = state.refCleanPath || document.getElementById("ref-audio-path").value || "";
+  if (!cur) return alert("Chưa có giọng mẫu mặc định ở trên.");
+  document.getElementById("vp-audio-path").value = cur;
+});
+
+document.getElementById("btn-vp-save")?.addEventListener("click", async () => {
+  const name = (document.getElementById("vp-name")?.value || "").trim();
+  const audioPath = (document.getElementById("vp-audio-path")?.value || "").trim();
+  const spd = parseFloat(document.getElementById("vp-speed")?.value || "1.0") || 1.0;
+  if (!name) return alert("Vui lòng nhập Tên voice (ví dụ: Narrator, Nam1, Nu1)!");
+  if (!audioPath) return alert("Vui lòng chọn file giọng mẫu cho voice này!");
+
+  if (!Array.isArray(state.voicePresets)) state.voicePresets = [];
+  const existIdx = state.voicePresets.findIndex((p) => (p.name || "").trim().toLowerCase() === name.toLowerCase());
+  const entry = {
+    name,
+    ref_audio_path: audioPath,
+    ref_text: "",
+    base_speed: Math.min(1.8, Math.max(0.6, spd)),
+  };
+  if (existIdx >= 0) state.voicePresets[existIdx] = entry;
+  else state.voicePresets.push(entry);
+
+  renderVoicePresetsUI();
+  renderSubtitleTable();
+  await persistVoiceProfile();
+  appendLog(`Đã lưu cố định voice '${name}' -> ${audioPath}`);
+});
+
+document.getElementById("btn-bulk-assign-speaker")?.addEventListener("click", async () => {
+  const spk = (document.getElementById("bulk-speaker-select")?.value || "").trim() || null;
+  const selIndices = getUnionCueArray();
+  let targets = selIndices;
+  if (!targets.length) {
+    const filter = (state.tableFilter || "").trim().toLowerCase();
+    targets = state.segments
+      .map((seg, i) => ({ seg, i }))
+      .filter(({ seg }) => {
+        if (!filter) return true;
+        return (
+          (seg.original_text || "").toLowerCase().includes(filter) ||
+          (seg.translated_text || "").toLowerCase().includes(filter)
+        );
+      })
+      .map(({ i }) => i);
+  }
+  if (!targets.length) return;
+  targets.forEach((i) => {
+    if (state.segments[i]) state.segments[i].speaker = spk;
+  });
+  renderSubtitleTable();
+  renderVoicePresetsUI();
+  scheduleSyncSegments();
+  appendLog(`Đã gán voice '${spk || "Mặc định"}' cho ${targets.length} câu.`);
+});
+
 // Session Restore & Startup
 async function loadGlobalVoiceProfile() {
   try {
@@ -3900,6 +4062,8 @@ async function loadGlobalVoiceProfile() {
     if (prof.batch_size !== undefined) document.getElementById("omni-batch-size").value = prof.batch_size;
     if (prof.base_speed !== undefined) document.getElementById("omni-speed").value = prof.base_speed;
     if (prof.language) document.getElementById("omni-language").value = prof.language;
+    state.voicePresets = Array.isArray(prof.voice_presets) ? prof.voice_presets : [];
+    renderVoicePresetsUI();
     updateVoiceSavedBadge();
   } catch (e) {
     appendLog(`Voice profile load: ${e}`);
@@ -3911,6 +4075,7 @@ async function restoreCurrentProject() {
     const resp = await invoke("get_current_project");
     if (resp) {
       applyProjectState(resp);
+      renderVoicePresetsUI();
       appendLog(`Đã mở dự án '${resp.meta.name}' (${resp.segments.length} câu).`);
     }
   } catch (e) {

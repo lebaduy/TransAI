@@ -31,6 +31,7 @@ struct BatchSegmentPayload<'a> {
     prev_sub_end: f64,
     prev_voice_end: f64,
     text: &'a str,
+    speaker: &'a str,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -165,8 +166,20 @@ impl OmniVoiceBridge {
     }
 
     pub async fn ensure_running(&mut self, app: &AppHandle) -> Result<()> {
-        if self.health().await.is_some() {
+        if self.child.is_some() && self.health().await.is_some() {
             return Ok(());
+        }
+        if self.child.is_none() && self.health().await.is_some() {
+            // An orphaned sidecar from a previous app session is still holding the port
+            // (with dead stdout/stderr pipes or an older script). Shut it down cleanly first.
+            let url = format!("{}/shutdown", self.base_url);
+            let _ = self.client.post(url).timeout(Duration::from_secs(2)).send().await;
+            for _ in 0..20 {
+                if self.health().await.is_none() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(150)).await;
+            }
         }
 
         if let Some(mut old) = self.child.take() {
@@ -318,6 +331,7 @@ impl OmniVoiceBridge {
                         prev_sub_end: nw.prev_sub_end,
                         prev_voice_end: nw.prev_voice_end,
                         text: txt,
+                        speaker: s.speaker.as_deref().unwrap_or(""),
                     })
                 }
             })
@@ -334,6 +348,7 @@ impl OmniVoiceBridge {
             "batch_size": cfg.batch_size,
             "sync_mode": cfg.sync_mode,
             "tts_engine": cfg.tts_engine,
+            "voice_presets": cfg.voice_presets,
             "segments": payload_segs,
         });
 
@@ -374,6 +389,7 @@ impl OmniVoiceBridge {
             "num_step": cfg.num_step,
             "sync_mode": cfg.sync_mode,
             "tts_engine": cfg.tts_engine,
+            "voice_presets": cfg.voice_presets,
             "segment": {
                 "id": seg.id,
                 "start": seg.start_sec,
@@ -383,6 +399,7 @@ impl OmniVoiceBridge {
                 "prev_sub_end": neighbor.prev_sub_end,
                 "prev_voice_end": neighbor.prev_voice_end,
                 "text": txt,
+                "speaker": seg.speaker.as_deref().unwrap_or(""),
             }
         });
 
@@ -489,21 +506,33 @@ pub fn build_sentence_voice_segments(
         }
 
         let can_merge = if let Some(prev_group) = grouped.last() {
+            let same_spk = prev_group
+                .speaker
+                .as_deref()
+                .unwrap_or("")
+                .trim()
+                .eq_ignore_ascii_case(seg.speaker.as_deref().unwrap_or("").trim());
             let gap = seg.start_sec - last_end_in_group;
             let new_span = seg.end_sec - prev_group.start_sec;
-            let combined_chars = prev_group.translated_text.chars().count() + 1 + cur_txt.chars().count();
-            gap <= 0.35
+            let combined_chars = prev_group.translated_text.chars().count() + 2 + cur_txt.chars().count();
+            same_spk
+                && gap <= 0.25
                 && !has_separating_punct_end(&last_text_in_group)
                 && !starts_with_uppercase(&cur_txt)
-                && combined_chars <= 200
-                && new_span <= 12.0
+                && combined_chars <= 115
+                && new_span <= 6.5
         } else {
             false
         };
 
         if can_merge {
             if let Some(prev_group) = grouped.last_mut() {
-                prev_group.translated_text.push(' ');
+                let gap = seg.start_sec - last_end_in_group;
+                if gap >= 0.08 && !has_separating_punct_end(&last_text_in_group) {
+                    prev_group.translated_text.push_str(", ");
+                } else {
+                    prev_group.translated_text.push(' ');
+                }
                 prev_group.translated_text.push_str(&cur_txt);
                 prev_group.end_sec = prev_group.end_sec.max(seg.end_sec);
                 follower_to_lead.insert(seg.id, prev_group.id);

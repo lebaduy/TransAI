@@ -164,7 +164,7 @@ export function createPresetLayout(presetId = "default") {
             { id: "ts_inspector", type: "tabset", tabs: ["inspector"], activeTab: "inspector" },
           ],
         },
-        { id: "ts_bottom", type: "tabset", tabs: ["subtitle-list", "timeline", "log"], activeTab: "subtitle-list" },
+        { id: "ts_bottom", type: "tabset", tabs: ["timeline", "subtitle-list", "log"], activeTab: "timeline" },
       ],
     },
     floating: [],

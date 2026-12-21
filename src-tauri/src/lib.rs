@@ -18,6 +18,7 @@ use models::{
     VideoExportConfig, VoiceProfileConfig,
 };
 use omnivoice_bridge::OmniVoiceBridge;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -505,6 +506,7 @@ async fn load_project_state_inner(
 
     let lines_dir = proj_dir.join("omnivoice_lines");
     let master_path = proj_dir.join("timeline_dub.wav");
+    timeline_audio::ensure_unique_segment_ids(&mut segs);
     let (segs, timeline) = tokio::task::spawn_blocking(move || {
         let count = timeline_audio::reconcile_segments_with_disk(&lines_dir, &mut segs);
         let tl = if count > 0 {
@@ -689,6 +691,7 @@ async fn render_all_omnivoice(
         .map_err(|e| e.to_string())?;
 
     let mut updated_segments = segments;
+    timeline_audio::ensure_unique_segment_ids(&mut updated_segments);
     if only_missing.unwrap_or(false) {
         for seg in &mut updated_segments {
             if seg.merged_into_id.is_some() {
@@ -923,6 +926,287 @@ async fn render_single_line(
         timeline,
         elapsed_sec,
     })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CustomParagraphTtsResponse {
+    pub wav_path: String,
+    pub duration_sec: f64,
+    pub elapsed_sec: f64,
+    pub sentence_count: usize,
+}
+
+fn split_paragraph_for_tts(raw: &str) -> Vec<String> {
+    let mut primary: Vec<String> = Vec::new();
+    let mut cur = String::new();
+
+    for ch in raw.chars() {
+        if ch == '\r' {
+            continue;
+        }
+        if ch == '\n' {
+            let trimmed = cur.trim().to_string();
+            if !trimmed.is_empty() {
+                primary.push(trimmed);
+            }
+            cur.clear();
+            continue;
+        }
+        cur.push(ch);
+        if matches!(ch, '.' | '!' | '?' | ';' | '…') {
+            let trimmed = cur.trim().to_string();
+            if !trimmed.is_empty() {
+                primary.push(trimmed);
+            }
+            cur.clear();
+        }
+    }
+    let tail = cur.trim().to_string();
+    if !tail.is_empty() {
+        primary.push(tail);
+    }
+
+    // Split overly long sentences at commas so each TTS chunk stays natural and stable
+    let mut balanced: Vec<String> = Vec::new();
+    for piece in primary {
+        if piece.split_whitespace().count() <= 30 {
+            balanced.push(piece);
+        } else {
+            let mut buf = String::new();
+            for sub in piece.split(',') {
+                let s = sub.trim();
+                if s.is_empty() {
+                    continue;
+                }
+                if !buf.is_empty() {
+                    if buf.split_whitespace().count() + s.split_whitespace().count() > 26 {
+                        balanced.push(buf.trim().to_string());
+                        buf.clear();
+                    } else {
+                        buf.push_str(", ");
+                    }
+                }
+                buf.push_str(s);
+            }
+            if !buf.trim().is_empty() {
+                balanced.push(buf.trim().to_string());
+            }
+        }
+    }
+
+    // Merge tiny trailing chunks (< 3 words) with neighbor to prevent stutter
+    let mut merged: Vec<String> = Vec::new();
+    for item in balanced {
+        if item.split_whitespace().count() < 3 && !merged.is_empty() {
+            if let Some(last) = merged.last_mut() {
+                last.push(' ');
+                last.push_str(&item);
+                continue;
+            }
+        }
+        merged.push(item);
+    }
+    merged
+}
+
+fn concat_wav_files_with_pause(
+    wav_paths: &[PathBuf],
+    pause_ms: u32,
+    out_path: &Path,
+) -> Result<f64, String> {
+    if wav_paths.is_empty() {
+        return Err("Không có file audio nào để ghép.".to_string());
+    }
+    let first_reader = hound::WavReader::open(&wav_paths[0]).map_err(|e| e.to_string())?;
+    let spec = first_reader.spec();
+    drop(first_reader);
+
+    let pause_samples = ((spec.sample_rate as u64 * pause_ms as u64) / 1000) as usize
+        * spec.channels as usize;
+
+    let mut writer = hound::WavWriter::create(out_path, spec).map_err(|e| e.to_string())?;
+    let mut total_frames: u64 = 0;
+
+    for (idx, p) in wav_paths.iter().enumerate() {
+        let mut reader = hound::WavReader::open(p).map_err(|e| e.to_string())?;
+        let r_spec = reader.spec();
+        if r_spec.sample_format == hound::SampleFormat::Float {
+            for s in reader.samples::<f32>() {
+                let val = s.map_err(|e| e.to_string())?;
+                if spec.sample_format == hound::SampleFormat::Float {
+                    writer.write_sample(val).map_err(|e| e.to_string())?;
+                } else {
+                    let q = (val.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+                    writer.write_sample(q).map_err(|e| e.to_string())?;
+                }
+                total_frames += 1;
+            }
+        } else {
+            for s in reader.samples::<i16>() {
+                let val = s.map_err(|e| e.to_string())?;
+                if spec.sample_format == hound::SampleFormat::Float {
+                    writer
+                        .write_sample(val as f32 / i16::MAX as f32)
+                        .map_err(|e| e.to_string())?;
+                } else {
+                    writer.write_sample(val).map_err(|e| e.to_string())?;
+                }
+                total_frames += 1;
+            }
+        }
+
+        if idx + 1 < wav_paths.len() && pause_samples > 0 {
+            for _ in 0..pause_samples {
+                if spec.sample_format == hound::SampleFormat::Float {
+                    writer.write_sample(0.0f32).map_err(|e| e.to_string())?;
+                } else {
+                    writer.write_sample(0i16).map_err(|e| e.to_string())?;
+                }
+            }
+            total_frames += pause_samples as u64;
+        }
+    }
+
+    writer.finalize().map_err(|e| e.to_string())?;
+    let frames = total_frames / (spec.channels.max(1) as u64);
+    Ok(frames as f64 / (spec.sample_rate.max(1) as f64))
+}
+
+#[tauri::command]
+async fn render_custom_paragraph_tts(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    text: String,
+    speaker: Option<String>,
+    pause_ms: Option<u32>,
+    config: OmniRenderConfig,
+) -> Result<CustomParagraphTtsResponse, String> {
+    let chunks = split_paragraph_for_tts(&text);
+    if chunks.is_empty() {
+        return Err("Đoạn văn trống, không có nội dung để đọc.".to_string());
+    }
+
+    let _ = app.emit(
+        "dub://progress",
+        ProgressEvent {
+            stage: "omnivoice".to_string(),
+            done: 8,
+            total: 100,
+            message: format!("Đang chuẩn bị đọc đoạn văn ({} câu)...", chunks.len()),
+        },
+    );
+
+    let _gpu_guard = state.gpu_mutex.lock().await;
+    *state.active_vram_owner.lock().await = "OmniVoice (Custom TTS)".to_string();
+
+    let proj_dir = state.project_dir();
+    let out_dir = proj_dir.join("custom_tts");
+    let tmp_dir = out_dir.join(format!("tmp_{}", now_ms()));
+    tokio::fs::create_dir_all(&tmp_dir)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let spk_clean = speaker
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let mut temp_segments: Vec<SrtSegment> = Vec::with_capacity(chunks.len());
+    for (idx, chunk) in chunks.iter().enumerate() {
+        let start = (idx as f64) * 120.0;
+        temp_segments.push(SrtSegment {
+            id: 90001 + idx,
+            start_sec: start,
+            end_sec: start + 115.0,
+            original_text: chunk.clone(),
+            translated_text: chunk.clone(),
+            wav_path: None,
+            raw_dur: None,
+            final_dur: None,
+            applied_speedup: None,
+            voice_start_sec: None,
+            speaker: spk_clean.clone(),
+            merged_into_id: None,
+            hide_sub: false,
+            hide_voice: false,
+        });
+    }
+
+    let mut safe_cfg = config;
+    safe_cfg.max_speedup = 1.0;
+    safe_cfg.sync_mode = "voice_speedup".to_string();
+
+    let (results, elapsed_sec) = {
+        let mut omni = state.omnivoice.lock().await;
+        omni.render_batch(&app, &temp_segments, &temp_segments, &safe_cfg, &tmp_dir)
+            .await
+            .map_err(|e| e.to_string())?
+    };
+
+    let mut ordered_wavs: Vec<PathBuf> = Vec::new();
+    for seg in &temp_segments {
+        if let Some(found) = results.iter().find(|r| r.id == seg.id) {
+            let p = PathBuf::from(&found.wav_path);
+            if p.is_file() {
+                ordered_wavs.push(p);
+            }
+        }
+    }
+
+    if ordered_wavs.is_empty() {
+        let _ = tokio::fs::remove_dir_all(&tmp_dir).await;
+        return Err("Không tạo được file âm thanh nào từ đoạn văn.".to_string());
+    }
+
+    let final_wav = out_dir.join(format!("tts_{}.wav", now_ms()));
+    let final_wav_clone = final_wav.clone();
+    let pause = pause_ms.unwrap_or(220).min(2000);
+    let duration_sec = tokio::task::spawn_blocking(move || {
+        concat_wav_files_with_pause(&ordered_wavs, pause, &final_wav_clone)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    let _ = tokio::fs::remove_dir_all(&tmp_dir).await;
+
+    let _ = app.emit(
+        "dub://progress",
+        ProgressEvent {
+            stage: "omnivoice".to_string(),
+            done: 100,
+            total: 100,
+            message: format!(
+                "Đã đọc xong đoạn văn ({} câu, {:.1}s) trong {:.1}s",
+                chunks.len(),
+                duration_sec,
+                elapsed_sec
+            ),
+        },
+    );
+
+    Ok(CustomParagraphTtsResponse {
+        wav_path: final_wav.to_string_lossy().to_string(),
+        duration_sec,
+        elapsed_sec,
+        sentence_count: chunks.len(),
+    })
+}
+
+#[tauri::command]
+async fn export_audio_file(src_path: String, dst_path: String) -> Result<String, String> {
+    let src = PathBuf::from(src_path.trim());
+    if !src.is_file() {
+        return Err("Không tìm thấy file âm thanh nguồn.".to_string());
+    }
+    let dst = PathBuf::from(dst_path.trim());
+    if let Some(parent) = dst.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    tokio::fs::copy(&src, &dst)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(dst.to_string_lossy().to_string())
 }
 
 #[tauri::command]
@@ -1173,8 +1457,9 @@ async fn update_project_segments_inner(
 
     let ldir_cleanup = lines_dir.clone();
     let timeline = tokio::task::spawn_blocking(move || -> Result<(Vec<SrtSegment>, Option<TimelineSummary>), String> {
-        cleanup_orphan_wavs(&ldir_cleanup, &segments);
         let mut s = segments;
+        timeline_audio::ensure_unique_segment_ids(&mut s);
+        cleanup_orphan_wavs(&ldir_cleanup, &s);
         let count = timeline_audio::reconcile_segments_with_disk(&ldir_cleanup, &mut s);
         if count > 0 {
             timeline_audio::assign_elastic_voice_starts(&mut s);
@@ -1540,107 +1825,225 @@ async fn export_to_capcut_draft(
     Ok(resp)
 }
 
-#[tauri::command]
-async fn apply_delogo_to_video(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    blur_shapes: Vec<models::BlurShapeConfig>,
-    use_nvenc: bool,
-) -> Result<ProjectStateResponse, String> {
-    let proj_dir = state.project_dir();
-    let id = state.active_id();
-    let mut meta = read_meta_sync(&proj_dir, &id);
-    let src_path = meta.video_path.trim().to_string();
-    if src_path.is_empty() || !Path::new(&src_path).is_file() {
-        return Err("Chưa có video nguồn hợp lệ để xóa sub.".to_string());
-    }
-    if !blur_shapes.iter().any(|b| b.enabled) {
-        return Err("Vui lòng thêm và bật ít nhất 1 khung xóa sub.".to_string());
-    }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct OnlineVideoFormat {
+    label: String,
+    height: u32,
+    tier: u32,
+    fps_list: Vec<u32>,
+}
 
-    let src_p = Path::new(&src_path);
-    let target_dir = match src_p.parent() {
-        Some(p) if !p.as_os_str().is_empty() && !src_p.starts_with(&proj_dir) && p.is_dir() => {
-            p.to_path_buf()
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct OnlineVideoInfo {
+    title: String,
+    uploader: String,
+    duration_sec: f64,
+    platform: String,
+    thumbnail: String,
+    formats: Vec<OnlineVideoFormat>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct OnlineDownloadResult {
+    filepath: String,
+    title: String,
+}
+
+fn resolve_yt_downloader_script(app: &AppHandle) -> Result<PathBuf, String> {
+    let mut candidates = Vec::new();
+    if let Ok(res_dir) = app.path().resource_dir() {
+        candidates.push(res_dir.join("sidecar").join("yt_downloader.py"));
+        candidates.push(res_dir.join("_up_").join("sidecar").join("yt_downloader.py"));
+        candidates.push(res_dir.join("yt_downloader.py"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("sidecar").join("yt_downloader.py"));
+            candidates.push(dir.join("_up_").join("sidecar").join("yt_downloader.py"));
+            candidates.push(dir.join("resources").join("sidecar").join("yt_downloader.py"));
+            candidates.push(dir.join("yt_downloader.py"));
         }
-        _ => proj_dir.clone(),
-    };
-    let final_path = if target_dir != proj_dir {
-        let raw_stem = src_p
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("video");
-        let clean_stem = raw_stem.strip_suffix("_nosub").unwrap_or(raw_stem);
-        target_dir.join(format!("{clean_stem}_nosub.mp4"))
-    } else {
-        proj_dir.join("delogo_clean.mp4")
-    };
-
-    let stamp = now_ms();
-    let tmp_path = target_dir.join(format!(".ckh_delogo_tmp_{stamp}.mp4"));
-    let work_dir = target_dir.join(format!(".ckh_delogo_work_{stamp}"));
-    let app_prog = app.clone();
-
-    let res = ffmpeg_editor::apply_delogo_shapes_to_video(
-        src_p,
-        &tmp_path,
-        &blur_shapes,
-        use_nvenc,
-        &work_dir,
-        move |evt| {
-            let _ = app_prog.emit("dub://progress", evt);
-        },
-    )
-    .await;
-    let _ = tokio::fs::remove_dir_all(&work_dir).await;
-    let new_probe = match res {
-        Ok(p) => p,
-        Err(e) => {
-            let _ = tokio::fs::remove_file(&tmp_path).await;
-            return Err(e.to_string());
-        }
-    };
-
-    if final_path.is_file() {
-        let _ = std::fs::remove_file(&final_path);
     }
-    let out_path = if std::fs::rename(&tmp_path, &final_path).is_ok() {
-        final_path
-    } else {
-        tmp_path
-    };
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join("sidecar").join("yt_downloader.py"));
+        candidates.push(cwd.join("..").join("sidecar").join("yt_downloader.py"));
+    }
+    candidates.push(PathBuf::from(r"d:\ai-dubbing-studio\sidecar\yt_downloader.py"));
 
-    if src_p.starts_with(&proj_dir) && src_p != out_path {
-        if let Some(name) = src_p.file_name().and_then(|n| n.to_str()) {
-            if name.starts_with("delogo_") || name.starts_with("edited_timeline_") {
-                let _ = std::fs::remove_file(src_p);
+    for p in candidates {
+        if p.is_file() {
+            return Ok(p);
+        }
+    }
+    Err("Không tìm thấy script sidecar/yt_downloader.py.".to_string())
+}
+
+async fn run_yt_downloader_cmd(
+    app: &AppHandle,
+    args: Vec<String>,
+) -> Result<serde_json::Value, String> {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let script = resolve_yt_downloader_script(app)?;
+    let python_bin = models::resolve_python_bin();
+    let ffmpeg_bin = models::resolve_tool_bin("ffmpeg");
+    let ffmpeg_dir = Path::new(&ffmpeg_bin)
+        .parent()
+        .filter(|_p| Path::new(&ffmpeg_bin).is_file())
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default();
+
+    let mut cmd = Command::new(&python_bin);
+    models::configure_tokio_cmd_no_window(&mut cmd);
+    models::apply_runtime_env_to_cmd(&mut cmd);
+    cmd.env("PYTHONUTF8", "1")
+        .env("PYTHONIOENCODING", "utf-8")
+        .arg("-u")
+        .arg(&script)
+        .args(&args);
+    if !ffmpeg_dir.is_empty() {
+        cmd.arg("--ffmpeg-dir").arg(&ffmpeg_dir);
+    }
+    cmd.stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Không khởi chạy được yt_downloader.py: {e}"))?;
+
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+
+    let err_task = tokio::spawn(async move {
+        let mut buf = String::new();
+        if let Some(err) = stderr {
+            let mut lines = BufReader::new(err).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                if !buf.is_empty() {
+                    buf.push('\n');
+                }
+                buf.push_str(&line);
+            }
+        }
+        buf
+    });
+
+    let mut result_val: Option<serde_json::Value> = None;
+    if let Some(out) = stdout {
+        let mut lines = BufReader::new(out).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            if let Some(json_str) = line.strip_prefix("[PROGRESS] ") {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(json_str) {
+                    let evt = ProgressEvent {
+                        stage: "ytdl".to_string(),
+                        done: v.get("done").and_then(|x| x.as_u64()).unwrap_or(0) as usize,
+                        total: v.get("total").and_then(|x| x.as_u64()).unwrap_or(100) as usize,
+                        message: v
+                            .get("message")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("")
+                            .to_string(),
+                    };
+                    let _ = app.emit("dub://progress", evt);
+                }
+            } else if let Some(log_msg) = line.strip_prefix("[LOG] ") {
+                let _ = app.emit("dub://log", log_msg.to_string());
+            } else if let Some(res_str) = line.strip_prefix("RESULT_JSON:") {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(res_str) {
+                    result_val = Some(v);
+                }
             }
         }
     }
-    ffmpeg_editor::cleanup_old_edited_videos(&proj_dir, &out_path);
 
-    let new_path_str = out_path.to_string_lossy().to_string();
-    meta.video_path = new_path_str.clone();
-    meta.probe = Some(new_probe.clone());
-    meta.blur_shapes.clear();
-    meta.video_clips = vec![VideoClipSegment {
-        id: format!("clip_{}", now_ms()),
-        source_path: new_path_str.clone(),
-        source_duration: new_probe.duration_sec,
-        trim_start: 0.0,
-        trim_end: new_probe.duration_sec,
-        width: new_probe.width,
-        height: new_probe.height,
-        has_audio: new_probe.has_audio,
-    }];
-    meta.updated_at_ms = now_ms();
-    write_meta_sync(&proj_dir, &meta);
+    let status = child.wait().await.map_err(|e| e.to_string())?;
+    let err_text = err_task.await.unwrap_or_default();
+    if !status.success() {
+        let msg = err_text
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("Lỗi yt-dlp không xác định")
+            .trim_start_matches("ERROR:")
+            .trim()
+            .to_string();
+        return Err(msg);
+    }
 
-    let _ = app.emit(
-        "dub://log",
-        format!("Đã áp dụng xóa sub trực tiếp vào video: {new_path_str}"),
-    );
-    load_project_state_inner(&proj_dir, &id).await
+    result_val.ok_or_else(|| "yt_downloader.py không trả về kết quả JSON.".to_string())
+}
+
+#[tauri::command]
+fn get_default_ytdl_dir() -> String {
+    let base = std::env::var("USERPROFILE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("C:\\Users\\Public"));
+    base.join("Downloads")
+        .join("MediaStudio")
+        .to_string_lossy()
+        .to_string()
+}
+
+#[tauri::command]
+async fn probe_online_video(
+    app: AppHandle,
+    url: String,
+    cookie_mode: Option<String>,
+) -> Result<OnlineVideoInfo, String> {
+    let clean_url = url.trim().to_string();
+    if clean_url.is_empty() {
+        return Err("Vui lòng nhập link video YouTube / Bilibili!".to_string());
+    }
+    let val = run_yt_downloader_cmd(
+        &app,
+        vec![
+            "probe".to_string(),
+            "--url".to_string(),
+            clean_url,
+            "--cookie-mode".to_string(),
+            cookie_mode.unwrap_or_else(|| "auto".to_string()),
+        ],
+    )
+    .await?;
+    serde_json::from_value::<OnlineVideoInfo>(val).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn download_online_video(
+    app: AppHandle,
+    url: String,
+    out_dir: Option<String>,
+    height: Option<u32>,
+    fps: Option<u32>,
+    output_mode: Option<String>,
+    cookie_mode: Option<String>,
+) -> Result<OnlineDownloadResult, String> {
+    let clean_url = url.trim().to_string();
+    if clean_url.is_empty() {
+        return Err("Vui lòng nhập link video!".to_string());
+    }
+    let dir = out_dir
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(get_default_ytdl_dir);
+    let val = run_yt_downloader_cmd(
+        &app,
+        vec![
+            "download".to_string(),
+            "--url".to_string(),
+            clean_url,
+            "--out-dir".to_string(),
+            dir,
+            "--height".to_string(),
+            height.unwrap_or(1080).to_string(),
+            "--fps".to_string(),
+            fps.unwrap_or(60).to_string(),
+            "--output-mode".to_string(),
+            output_mode.unwrap_or_else(|| "mp4_aac".to_string()),
+            "--cookie-mode".to_string(),
+            cookie_mode.unwrap_or_else(|| "auto".to_string()),
+        ],
+    )
+    .await?;
+    serde_json::from_value::<OnlineDownloadResult>(val).map_err(|e| e.to_string())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -1662,6 +2065,8 @@ pub fn run() {
             trim_reference_voice,
             render_all_omnivoice,
             render_single_line,
+            render_custom_paragraph_tts,
+            export_audio_file,
             restitch_timeline_only,
             release_vram,
             separate_video_vocals,
@@ -1685,7 +2090,9 @@ pub fn run() {
             append_native_export_chunk,
             finalize_native_export_video,
             export_to_capcut_draft,
-            apply_delogo_to_video,
+            get_default_ytdl_dir,
+            probe_online_video,
+            download_online_video,
             workspace_optimizer::analyze_wav_peaks,
             workspace_optimizer::clean_workspace_junk,
         ])

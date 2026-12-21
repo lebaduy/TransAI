@@ -38,8 +38,9 @@
         </div>
 
         <div class="menu-dropdown-wrap" id="app-menu-wrap">
-          <button id="btn-app-menu" class="btn btn-secondary" type="button" title="Tệp &amp; Quản lý Dự án">
-            Menu ▾
+          <button id="btn-app-menu" class="btn btn-secondary" type="button" title="Tệp &amp; Quản lý Dự án" aria-label="Menu tệp và dự án">
+            <svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/></svg>
+            <span>Menu</span>
           </button>
           <div id="app-menu-popover" class="ws-dropdown-menu hidden">
             <div class="ws-menu-section">Dự Án &amp; Tệp</div>
@@ -79,9 +80,22 @@
           <button id="btn-reset-layout-top" class="btn btn-secondary" type="button"></button>
         </div>
         <button id="btn-shortcuts-help" class="btn btn-secondary hidden" type="button">Shortcut</button>
-        <button class="btn btn-secondary" type="button" onclick="document.getElementById('btn-load-video').click()">+ Video</button>
-        <button id="btn-send-to-capcut" class="btn btn-secondary" type="button" title="Tạo dự án CapCut trên máy">CapCut</button>
-        <button id="btn-export-video" class="btn btn-primary" type="button">Export</button>
+        <button class="btn btn-secondary" type="button" onclick="document.getElementById('btn-load-video').click()">
+          <svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9"/></svg>
+          <span>Video</span>
+        </button>
+        <button id="btn-open-ytdl" class="btn btn-secondary" type="button" title="Tải video từ YouTube / Bilibili">
+          <svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v7.5M5 7l3 3 3-3M3 12.5h10"/></svg>
+          <span>Tải YT</span>
+        </button>
+        <button id="btn-send-to-capcut" class="btn btn-secondary" type="button" title="Tạo dự án CapCut trên máy">
+          <svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 4.5l7 7M4.5 11.5l7-7"/><rect x="2" y="2.5" width="12" height="11" rx="2"/></svg>
+          <span>CapCut</span>
+        </button>
+        <button id="btn-export-video" class="btn btn-primary" type="button">
+          <svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v7.5M5 6.5L8 3l3 3.5M3 11.5v1.5a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-1.5"/></svg>
+          <span>Export</span>
+        </button>
       </div>
     </header>
 
@@ -187,8 +201,7 @@
             <div id="left-tab-whisper" class="tab-panel active">
               <div class="glass-card" style="padding:8px 10px;display:flex;align-items:center;justify-content:space-between;gap:8px;">
                 <div style="min-width:0;flex:1;">
-                  <div class="small-muted" style="font-size:10px;">Video nguồn</div>
-                  <div id="video-info-label" class="mono" style="font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Chưa nạp video</div>
+                  <div id="video-info-label" class="mono" style="font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Chưa có video</div>
                 </div>
                 <button class="btn btn-secondary btn-mini" type="button" onclick="document.getElementById('btn-load-video').click()">Chọn</button>
               </div>
@@ -206,23 +219,23 @@
                     Ngôn ngữ
                     <select id="whisper-lang">
                       <option value="auto" selected>Tự động</option>
-                      <option value="zh">Trung (zh)</option>
-                      <option value="en">Anh (en)</option>
-                      <option value="ja">Nhật (ja)</option>
-                      <option value="ko">Hàn (ko)</option>
-                      <option value="vi">Việt (vi)</option>
+                      <option value="zh">Trung</option>
+                      <option value="en">Anh</option>
+                      <option value="ja">Nhật</option>
+                      <option value="ko">Hàn</option>
+                      <option value="vi">Việt</option>
                     </select>
                   </label>
                 </div>
                 <div class="btn-row">
                   <button id="btn-extract-sub" class="btn btn-primary" type="button" style="flex:1;">Bóc Sub</button>
-                  <button id="btn-split-sub" class="btn btn-secondary" type="button" title="Chia câu dài để dễ nghe">Tách câu</button>
+                  <button id="btn-split-sub" class="btn btn-secondary" type="button" title="Chia câu dài">Tách câu</button>
                 </div>
               </div>
               <details class="compact-details">
-                <summary class="small-muted">Tùy chọn tách câu</summary>
+                <summary class="small-muted">Tùy chỉnh</summary>
                 <label class="compact-inline-label" style="margin-top:6px;">
-                  Tối đa ký tự:
+                  Ký tự tối đa
                   <input id="split-max-chars" type="number" min="25" max="110" value="48" class="num-mini" />
                 </label>
               </details>
@@ -244,7 +257,7 @@
                     </datalist>
                   </label>
                   <label>
-                    <span>Nguồn → Đích</span>
+                    <span>Ngôn ngữ</span>
                     <div class="compact-row-2" style="gap:6px;">
                       <select id="tr-src-lang">
                         <option value="auto" selected>Auto</option>
@@ -263,29 +276,29 @@
                   <label>
                     <span>AI Dịch</span>
                     <select id="tr-provider">
-                      <option value="gemini" selected>Gemini API</option>
+                      <option value="gemini" selected>Gemini</option>
                       <option value="openai">OpenAI / Groq</option>
-                      <option value="ollama">Ollama Local</option>
-                      <option value="google_free">Google Dịch</option>
+                      <option value="ollama">Ollama</option>
+                      <option value="google_free">Google</option>
                     </select>
                   </label>
                   <label>
-                    <span>Câu/lô</span>
+                    <span>Batch</span>
                     <input id="tr-batch-size" type="number" value="35" min="5" max="100" />
                   </label>
                 </div>
                 <div style="display:flex;gap:6px;align-items:end;">
                   <label style="flex:1;min-width:0;">
                     <span>API Key</span>
-                    <input id="tr-api-key" type="password" placeholder="1 hoặc nhiều key (ngăn cách dấu phẩy)..." />
+                    <input id="tr-api-key" type="password" placeholder="API Key..." />
                   </label>
                   <button id="btn-save-tr-prefs" class="btn btn-secondary" type="button">Lưu</button>
-                  <button id="btn-translate-missing" class="btn btn-secondary" type="button" title="Chỉ dịch các câu chưa dịch hoặc còn chữ gốc">Dịch thiếu</button>
+                  <button id="btn-translate-missing" class="btn btn-secondary" type="button" title="Dịch câu còn thiếu">Thiếu</button>
                   <button id="btn-translate-all" class="btn btn-primary" type="button">Dịch</button>
                 </div>
               </div>
               <details class="compact-details">
-                <summary class="small-muted">Nâng cao (URL, Prompt, Từ điển)</summary>
+                <summary class="small-muted">Nâng cao</summary>
                 <div style="display:flex;flex-direction:column;gap:6px;margin-top:6px;">
                   <label>
                     Base URL
@@ -311,42 +324,42 @@
             <div id="left-tab-omnivoice" class="tab-panel">
               <div class="glass-card" style="padding:10px;display:flex;flex-direction:column;gap:7px;">
                 <div class="label-head-row">
-                  <span class="small-muted">Giọng mẫu</span>
+                  <span class="small-muted">Mẫu giọng</span>
                   <span id="voice-saved-badge" class="pill pill-ok hidden">Đã nhớ</span>
                 </div>
                 <div class="file-picker-row">
-                  <input id="ref-audio-path" type="text" placeholder="Chọn 1 hoặc nhiều WAV / MP3..." readonly />
-                  <button id="btn-pick-ref" class="btn btn-secondary" type="button" title="Chọn 1 hoặc nhiều file giọng mẫu">Chọn</button>
-                  <button id="btn-add-ref" class="btn btn-secondary" type="button" title="Thêm file mẫu để gộp chung">+</button>
+                  <input id="ref-audio-path" type="text" placeholder="Chọn WAV / MP3..." readonly />
+                  <button id="btn-pick-ref" class="btn btn-secondary" type="button" title="Chọn giọng mẫu">Chọn</button>
+                  <button id="btn-add-ref" class="btn btn-secondary" type="button" title="Thêm mẫu">+</button>
                   <button id="btn-trim-ref" class="btn btn-secondary" type="button">Cắt</button>
                 </div>
-                <div id="ref-trim-status" class="small-muted" style="font-size:10.5px;">Chưa kiểm tra mẫu.</div>
+                <div id="ref-trim-status" class="small-muted" style="font-size:10.5px;">Chưa kiểm tra</div>
                 <audio id="ref-preview-player" controls style="height:24px; width:100%;"></audio>
               </div>
               <div class="glass-card" style="padding:10px;display:flex;flex-direction:column;gap:7px;">
                 <label>
-                  Model đọc
+                  Model
                   <select id="omni-tts-engine">
                     <option value="omnivoice" selected>OmniVoice</option>
-                    <option value="vieneu_tts">VieNeu-TTS (Tiếng Việt)</option>
-                    <option value="f5_tts">F5-TTS (Dự phòng)</option>
+                    <option value="vieneu_tts">VieNeu-TTS</option>
+                    <option value="f5_tts">F5-TTS</option>
                   </select>
                 </label>
                 <div class="btn-row">
-                  <button id="btn-render-all" class="btn btn-primary" type="button" style="flex:1;">Đọc Tất Cả</button>
-                  <button id="btn-render-missing" class="btn btn-secondary" type="button">Đọc Thiếu</button>
+                  <button id="btn-render-all" class="btn btn-primary" type="button" style="flex:1;">Đọc hết</button>
+                  <button id="btn-render-missing" class="btn btn-secondary" type="button">Thiếu</button>
                   <button id="btn-restitch" class="btn btn-secondary" type="button">Ghép</button>
                 </div>
                 <label>
-                  Chế độ tách giọng &amp; nền
+                  Tách nền
                   <select id="sep-vocal-mode">
-                    <option value="roformer" selected>RoFormer FP16 (Sạch nhất · nhanh x6)</option>
-                    <option value="hdemucs">HDemucs FP16 (Siêu nhanh x25)</option>
+                    <option value="roformer" selected>RoFormer (Sạch nhất)</option>
+                    <option value="hdemucs">HDemucs (Siêu nhanh)</option>
                   </select>
                 </label>
                 <div class="btn-row">
-                  <button id="btn-separate-vocals" class="btn btn-secondary" type="button" style="flex:1;">Tách Giọng &amp; Nền</button>
-                  <button id="btn-use-sep-as-ref" class="btn btn-secondary btn-mini" type="button" disabled>Làm mẫu</button>
+                  <button id="btn-separate-vocals" class="btn btn-secondary" type="button" style="flex:1;">Tách nền</button>
+                  <button id="btn-use-sep-as-ref" class="btn btn-secondary btn-mini" type="button" disabled>Dùng mẫu</button>
                 </div>
               </div>
               <div id="sep-audio-preview-box" class="hidden" style="display:flex;flex-direction:column;gap:4px;">
@@ -355,8 +368,27 @@
                 <span class="small-muted" style="font-size:10.5px;">Giọng tách</span>
                 <audio id="sep-vocals-player" controls style="height:24px;width:100%;"></audio>
               </div>
+              <details id="custom-tts-details" class="compact-details" open>
+                <summary class="small-muted">Đọc đoạn văn riêng (TTS)</summary>
+                <div style="display:flex;flex-direction:column;gap:6px;margin-top:6px;">
+                  <textarea id="custom-tts-text" rows="4" placeholder="Nhập hoặc dán đoạn văn cần đọc thành giọng nói..." style="width:100%;resize:vertical;"></textarea>
+                  <div class="compact-row-2">
+                    <select id="custom-tts-speaker" title="Chọn giọng đọc">
+                      <option value="">Giọng mẫu chính</option>
+                    </select>
+                    <input id="custom-tts-pause" type="number" min="0" max="2000" step="50" value="220" title="Nghỉ giữa các câu (ms)" />
+                  </div>
+                  <div class="btn-row">
+                    <button id="btn-custom-tts-run" class="btn btn-primary" type="button" style="flex:1;">Đọc đoạn văn</button>
+                    <button id="btn-custom-tts-save" class="btn btn-secondary btn-mini" type="button" disabled>Lưu WAV</button>
+                    <button id="btn-custom-tts-add-tl" class="btn btn-secondary btn-mini" type="button" disabled title="Chèn vào Timeline tại vị trí Playhead">+ Timeline</button>
+                  </div>
+                  <div id="custom-tts-status" class="small-muted" style="font-size:10.5px;">Chưa tạo audio</div>
+                  <audio id="custom-tts-player" controls style="height:24px;width:100%;"></audio>
+                </div>
+              </details>
               <details class="compact-details">
-                <summary class="small-muted">Chỉnh giọng &amp; tốc độ</summary>
+                <summary class="small-muted">Tùy chỉnh</summary>
                 <div style="display:flex;flex-direction:column;gap:6px;margin-top:6px;">
                   <div class="form-grid three-col">
                     <label class="checkbox-inline" style="margin-top:12px;">
@@ -373,16 +405,16 @@
                     </label>
                   </div>
                   <label>
-                    Lời gốc giọng mẫu
+                    Lời mẫu
                     <input id="omni-ref-text" type="text" placeholder="Trống = tự nhận" />
                   </label>
                   <div class="form-grid three-col">
                     <label>
-                      Speedup Max
+                      Max Speed
                       <input id="omni-max-speed" type="number" step="0.05" min="1.0" max="1.45" value="1.30" />
                     </label>
                     <label>
-                      Num Step
+                      Steps
                       <input id="omni-num-step" type="number" min="4" max="64" value="18" />
                     </label>
                     <label>
@@ -392,7 +424,7 @@
                   </div>
                   <div class="form-grid">
                     <label>
-                      Tốc độ đọc
+                      Tốc độ
                       <input id="omni-speed" type="number" step="0.05" min="0.7" max="1.4" value="1.0" />
                     </label>
                     <label>
@@ -408,17 +440,29 @@
                   </div>
                 </div>
               </details>
+              <details id="voice-presets-details" class="compact-details">
+                <summary class="small-muted">Đa giọng</summary>
+                <div style="display:flex;flex-direction:column;gap:6px;margin-top:6px;">
+                  <div id="voice-presets-list" style="display:flex;flex-direction:column;gap:4px;"></div>
+                  <div class="compact-row-2">
+                    <input id="vp-name" type="text" placeholder="Tên voice..." />
+                    <input id="vp-speed" type="number" min="0.7" max="1.6" step="0.05" value="1.0" title="Tốc độ riêng" />
+                  </div>
+                  <div class="file-picker-row">
+                    <input id="vp-audio-path" type="text" placeholder="File mẫu..." readonly />
+                    <button id="btn-vp-pick" class="btn btn-secondary btn-mini" type="button">Chọn</button>
+                    <button id="btn-vp-use-current" class="btn btn-secondary btn-mini" type="button" title="Lấy mẫu trên">Mẫu trên</button>
+                  </div>
+                  <button id="btn-vp-save" class="btn btn-secondary btn-mini" type="button" style="width:100%;">+ Lưu Voice</button>
+                </div>
+              </details>
             </div>
 
-            <!-- Left Tab 4: Xóa Sub Cứng (Delogo Trong Suốt / Kéo Pixel / Làm Mờ) -->
+            <!-- Left Tab 4: Xóa Sub -->
             <div id="left-tab-delogo" class="tab-panel">
               <div class="glass-card" style="padding:10px;display:flex;flex-direction:column;gap:8px;">
-                <div style="font-weight:600;font-size:12px;">Xóa Phụ Đề Cứng (Trong Suốt)</div>
-                <div class="small-muted" style="line-height:1.35;">
-                  Kéo khung trực tiếp lên vùng chữ gốc trên màn hình Player.
-                </div>
                 <div class="btn-row">
-                  <button class="btn btn-primary blur-add-btn" data-blur-shape="delogo" type="button" style="flex:1;">+ Kéo biên trong suốt</button>
+                  <button class="btn btn-primary blur-add-btn" data-blur-shape="delogo" type="button" style="flex:1;">+ Delogo</button>
                   <button class="btn btn-secondary blur-add-btn" data-blur-shape="stretch" type="button">+ Kéo dọc</button>
                   <button class="btn btn-secondary blur-add-btn" data-blur-shape="rounded" type="button">+ Mờ</button>
                 </div>
@@ -432,13 +476,13 @@
                   <button id="btn-delete-blur" class="btn btn-mini btn-danger-mini" type="button">Xóa</button>
                 </div>
                 <label>
-                  Kiểu xóa / che
+                  Kiểu
                   <select id="blur-shape-type">
-                    <option value="delogo">Kéo biên trong suốt (Delogo)</option>
-                    <option value="stretch">Kéo pixel dọc (Edge Stretch)</option>
-                    <option value="rounded">Làm mờ bo góc</option>
-                    <option value="rect">Làm mờ chữ nhật</option>
-                    <option value="feather">Làm mờ tán biên</option>
+                    <option value="delogo">Delogo</option>
+                    <option value="stretch">Kéo dọc</option>
+                    <option value="rounded">Mờ bo góc</option>
+                    <option value="rect">Mờ chữ nhật</option>
+                    <option value="feather">Mờ tán biên</option>
                   </select>
                 </label>
                 <div class="compact-row-2">
@@ -446,25 +490,22 @@
                   <label><span>Cao (<span id="blur-h-val">10</span>%)</span><input id="blur-h" type="range" min="4" max="96" step="1" value="10" /></label>
                 </div>
                 <div class="compact-row-2">
-                  <label><span>Tâm X (<span id="blur-x-val">50</span>%)</span><input id="blur-x" type="range" min="2" max="98" step="1" value="50" /></label>
-                  <label><span>Tâm Y (<span id="blur-y-val">87</span>%)</span><input id="blur-y" type="range" min="2" max="98" step="1" value="87" /></label>
+                  <label><span>X (<span id="blur-x-val">50</span>%)</span><input id="blur-x" type="range" min="2" max="98" step="1" value="50" /></label>
+                  <label><span>Y (<span id="blur-y-val">87</span>%)</span><input id="blur-y" type="range" min="2" max="98" step="1" value="87" /></label>
                 </div>
                 <div class="compact-row-2">
-                  <label>Hiện từ (s)<input id="blur-start" type="number" step="0.5" min="0" value="0" /></label>
-                  <label>Đến (s, 0=suốt)<input id="blur-end" type="number" step="0.5" min="0" value="0" /></label>
+                  <label>Từ (s)<input id="blur-start" type="number" step="0.5" min="0" value="0" /></label>
+                  <label>Đến (s)<input id="blur-end" type="number" step="0.5" min="0" value="0" /></label>
                 </div>
                 <div id="blur-extra-controls" class="compact-row-2">
-                  <label><span>Độ mượt (<span id="blur-strength-val">12</span>px)</span><input id="blur-strength" type="range" min="4" max="36" step="2" value="12" /></label>
-                  <label><span>Phủ tối (<span id="blur-tint-val">0</span>%)</span><input id="blur-tint" type="range" min="0" max="0.80" step="0.05" value="0" /></label>
+                  <label><span>Mượt (<span id="blur-strength-val">12</span>px)</span><input id="blur-strength" type="range" min="4" max="36" step="2" value="12" /></label>
+                  <label><span>Tối (<span id="blur-tint-val">0</span>%)</span><input id="blur-tint" type="range" min="0" max="0.80" step="0.05" value="0" /></label>
                 </div>
               </div>
 
-              <button id="btn-bake-delogo" class="btn btn-secondary" type="button" style="width:100%;" title="Ghi đè vùng xóa sub vào video nguồn để đẩy sang CapCut cũng sạch sub">
-                Áp dụng Xóa Sub vào Video
+              <button id="btn-confirm-delogo" class="btn btn-primary" type="button" style="width:100%;" title="Áp dụng vùng xóa sub trên Player">
+                Áp dụng
               </button>
-              <div class="small-muted" style="font-size:10.5px;line-height:1.35;">
-                Xuất MP4 tự xóa sub (không cần bấm). Chỉ bấm khi cần tạo 1 file <code>_nosub.mp4</code> cạnh video gốc cho CapCut — không lưu sang ổ C.
-              </div>
             </div>
           </div>
         </aside>
@@ -512,15 +553,17 @@
             </div>
 
             <div class="transport-group transport-center">
-              <button id="btn-jump-start" class="btn-icon" type="button" title="Về đầu (Home)">
-                <svg class="ui-icon" viewBox="0 0 16 16"><path d="M3 3v10M13 3.5L6.5 8 13 12.5z" fill="currentColor" stroke="none"/></svg>
+              <button id="btn-jump-start" class="btn-icon" type="button" title="Về đầu (Home)" aria-label="Về đầu video">
+                <svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3v10M13 3.5L6.5 8 13 12.5z" fill="currentColor" stroke="none"/></svg>
               </button>
-              <button id="btn-step-back" class="btn-icon" type="button" title="Lùi 2 giây">
-                <svg class="ui-icon" viewBox="0 0 16 16"><path d="M8 3.5L2.5 8 8 12.5zM13.5 3.5L8 8l5.5 4.5z" fill="currentColor" stroke="none"/></svg>
+              <button id="btn-step-back" class="btn-icon" type="button" title="Lùi 2 giây" aria-label="Lùi 2 giây">
+                <svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.5L2.5 8 8 12.5zM13.5 3.5L8 8l5.5 4.5z" fill="currentColor" stroke="none"/></svg>
               </button>
-              <button id="btn-play-pause" class="btn-play" type="button" title="Phát / Tạm dừng (Space)">▶</button>
-              <button id="btn-step-fwd" class="btn-icon" type="button" title="Tua 2 giây">
-                <svg class="ui-icon" viewBox="0 0 16 16"><path d="M2.5 3.5L8 8l-5.5 4.5zM8 3.5L13.5 8 8 12.5z" fill="currentColor" stroke="none"/></svg>
+              <button id="btn-play-pause" class="btn-play" type="button" title="Phát / Tạm dừng (Space)" aria-label="Phát / Tạm dừng" aria-pressed="false">
+                <svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3.2l7.5 4.8-7.5 4.8V3.2z" fill="currentColor" stroke="none"/></svg>
+              </button>
+              <button id="btn-step-fwd" class="btn-icon" type="button" title="Tua 2 giây" aria-label="Tua 2 giây">
+                <svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3.5L8 8l-5.5 4.5zM8 3.5L13.5 8 8 12.5z" fill="currentColor" stroke="none"/></svg>
               </button>
             </div>
 
@@ -667,8 +710,37 @@
           <div id="right-tab-style" class="tab-panel active">
             <label class="checkbox-inline" style="margin:0;">
               <input id="hardsub-enabled" type="checkbox" checked />
-              Gắn phụ đề cứng MP4
+              Phụ đề MP4
             </label>
+            <div class="inspector-section">
+              <div class="btn-row">
+                <button id="btn-preset-popup-2w" class="btn btn-primary btn-mini" type="button" style="flex:1;" title="Pop-up 2 từ / dòng">
+                  Pop-up 2 từ
+                </button>
+                <button id="btn-preset-standard" class="btn btn-secondary btn-mini" type="button" title="Chuẩn 1 dòng">
+                  Chuẩn 1 dòng
+                </button>
+              </div>
+              <div class="compact-row-2">
+                <label>
+                  <span>Ngắt dòng</span>
+                  <select id="sub-words-per-line">
+                    <option value="0" selected>Tự động</option>
+                    <option value="1">1 từ</option>
+                    <option value="2">2 từ</option>
+                    <option value="3">3 từ</option>
+                    <option value="4">4 từ</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Hiệu ứng</span>
+                  <select id="sub-animation">
+                    <option value="none" selected>Tĩnh</option>
+                    <option value="popup">Pop-up</option>
+                  </select>
+                </label>
+              </div>
+            </div>
             <div class="inspector-section">
               <div class="inspector-sec-title">Kiểu chữ</div>
               <div class="compact-row-2">
@@ -695,7 +767,7 @@
                 </label>
                 <label class="checkbox-inline" style="margin-top: 10px;">
                   <input id="sub-bold" type="checkbox" checked />
-                  In đậm
+                  Đậm
                 </label>
               </div>
               <div class="compact-row-2">
@@ -706,23 +778,23 @@
 
             <div class="inspector-section">
               <div class="inspector-sec-title">
-                <span>Nền che Sub</span>
+                <span>Nền Sub</span>
                 <button id="btn-center-text-banner" class="btn btn-mini" type="button">Khớp tâm</button>
               </div>
               <div class="compact-row-2">
                 <label>
-                  <span>Kiểu nền</span>
+                  <span>Kiểu</span>
                   <select id="sub-bg-mode">
                     <option value="band" selected>Dải đen</option>
-                    <option value="delogo">Xóa chữ trong suốt (Delogo)</option>
-                    <option value="stretch">Kéo pixel dọc (Trong suốt)</option>
-                    <option value="image">Ảnh Banner</option>
-                    <option value="box">Hộp bo góc</option>
+                    <option value="delogo">Delogo</option>
+                    <option value="stretch">Kéo dọc</option>
+                    <option value="image">Ảnh</option>
+                    <option value="box">Hộp bo</option>
                     <option value="blur">Làm mờ</option>
                     <option value="none">Không nền</option>
                   </select>
                 </label>
-                <label><span>Opacity (<span id="sub-bg-opacity-val">92</span>%)</span><input id="sub-bg-opacity" type="range" min="0" max="1" step="0.04" value="0.92" /></label>
+                <label><span>Độ mờ (<span id="sub-bg-opacity-val">92</span>%)</span><input id="sub-bg-opacity" type="range" min="0" max="1" step="0.04" value="0.92" /></label>
               </div>
               <div id="banner-image-controls" class="sub-box-panel hidden">
                 <div class="file-picker-row">
@@ -743,8 +815,8 @@
                 </div>
               </div>
               <div class="compact-row-2">
-                <label class="checkbox-inline"><input id="sub-mask-always" type="checkbox" />Hiện liên tục</label>
-                <label class="checkbox-inline"><input id="sub-blur-under" type="checkbox" />Mờ chữ gốc</label>
+                <label class="checkbox-inline"><input id="sub-mask-always" type="checkbox" />Hiện suốt</label>
+                <label class="checkbox-inline"><input id="sub-blur-under" type="checkbox" />Mờ nền</label>
               </div>
             </div>
           </div>
@@ -792,7 +864,7 @@
               <label><span>Lồng tiếng (<span id="vol-dub-val">1.00</span>)</span><input id="vol-dub" type="range" min="0" max="1.8" step="0.05" value="1.0" /></label>
             </div>
             <div class="inspector-section">
-              <label class="checkbox-inline"><input id="chk-use-novocals" type="checkbox" />Dùng nền đã tách giọng</label>
+              <label class="checkbox-inline"><input id="chk-use-novocals" type="checkbox" />Nền tách</label>
               <div class="file-picker-row">
                 <input id="bg-audio-path" type="text" placeholder="Nền âm thanh..." readonly />
                 <button id="btn-pick-bg-audio" class="btn btn-secondary btn-mini" type="button">WAV</button>
@@ -804,7 +876,7 @@
               <div id="extra-audios-list"></div>
             </div>
             <div class="inspector-section">
-              <label class="checkbox-inline"><input id="export-nvenc" type="checkbox" checked />Dùng NVIDIA NVENC</label>
+              <label class="checkbox-inline"><input id="export-nvenc" type="checkbox" checked />NVENC</label>
             </div>
           </div>
         </aside>
@@ -814,11 +886,15 @@
       <div id="panel-root-subtitle-list" class="panel-module-root">
         <section id="view-table-drawer" class="table-drawer">
           <div class="pane-header">
-            <span class="pane-title">Bảng Phụ Đề &amp; Chỉnh Sửa Chi Tiết</span>
+            <span class="pane-title">Phụ đề</span>
             <div class="btn-row">
-              <input id="table-search-input" type="text" placeholder="Lọc câu gốc / tiếng Việt..." class="search-input" />
-              <button id="btn-add-row" class="btn btn-mini" type="button">+ Thêm dòng</button>
-              <span id="table-count-label" class="small-muted">0 câu</span>
+              <select id="bulk-speaker-select" style="max-width:120px;" title="Chọn voice">
+                <option value="">Mặc định</option>
+              </select>
+              <button id="btn-bulk-assign-speaker" class="btn btn-mini" type="button" title="Gán voice">Gán</button>
+              <input id="table-search-input" type="text" placeholder="Tìm..." class="search-input" />
+              <button id="btn-add-row" class="btn btn-mini" type="button">+ Dòng</button>
+              <span id="table-count-label" class="small-muted">0</span>
             </div>
           </div>
           <div class="table-scroll">
@@ -828,6 +904,7 @@
                   <th style="width:42px;">#</th>
                   <th style="width:92px;">Bắt đầu</th>
                   <th style="width:92px;">Kết thúc</th>
+                  <th style="width:116px;">Voice</th>
                   <th>Phụ đề gốc</th>
                   <th>Phụ đề Tiếng Việt</th>
                   <th style="width:128px;">WAV</th>
@@ -846,27 +923,51 @@
           <div class="timeline-toolbar">
             <div class="timeline-clusters">
               <div class="tool-cluster">
-                <button id="btn-undo" class="btn-mini" type="button" title="Hoàn tác (Ctrl+Z)" disabled>↶</button>
-                <button id="btn-redo" class="btn-mini" type="button" title="Làm lại (Ctrl+Shift+Z)" disabled>↷</button>
-                <button id="btn-split-video" class="btn-mini" type="button" title="Tách clip tại kim đỏ (Ctrl+B)">✂ Tách</button>
-                <button id="btn-trim-start" class="btn-mini" type="button" title="Cắt bỏ phần đầu tới kim đỏ ([)">⇤</button>
-                <button id="btn-trim-end" class="btn-mini" type="button" title="Cắt bỏ phần cuối từ kim đỏ (])">⇥</button>
-                <button id="btn-tl-duplicate" class="btn-mini" type="button" title="Nhân bản mục đang chọn (Ctrl+D)" disabled>⧉</button>
-                <button id="btn-tl-delete-selected" class="btn-mini btn-danger-mini" type="button" title="Xóa chọn (Delete)" disabled>Xóa</button>
+                <button id="btn-undo" class="btn-mini" type="button" title="Hoàn tác (Ctrl+Z)" aria-label="Hoàn tác" disabled>
+                  <svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 4L2 7l3 3M2 7h7a4 4 0 1 1 0 8H7"/></svg>
+                </button>
+                <button id="btn-redo" class="btn-mini" type="button" title="Làm lại (Ctrl+Shift+Z)" aria-label="Làm lại" disabled>
+                  <svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M11 4l3 3-3 3M14 7H7a4 4 0 1 0 0 8h2"/></svg>
+                </button>
+                <button id="btn-split-video" class="btn-mini" type="button" title="Tách clip tại kim đỏ (Ctrl+B)" aria-label="Tách clip tại kim đỏ">
+                  <svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4.5" cy="4.5" r="1.5"/><circle cx="4.5" cy="11.5" r="1.5"/><path d="M5.7 5.5L13 11.5M5.7 10.5L13 4.5"/></svg>
+                  <span>Tách</span>
+                </button>
+                <button id="btn-trim-start" class="btn-mini" type="button" title="Cắt bỏ phần đầu tới kim đỏ ([)" aria-label="Cắt bỏ phần đầu tới kim đỏ">
+                  <svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3v10M12.5 4.5L7.5 8l5 3.5V4.5z"/></svg>
+                </button>
+                <button id="btn-trim-end" class="btn-mini" type="button" title="Cắt bỏ phần cuối từ kim đỏ (])" aria-label="Cắt bỏ phần cuối từ kim đỏ">
+                  <svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 3v10M3.5 4.5L8.5 8l-5 3.5V4.5z"/></svg>
+                </button>
+                <button id="btn-tl-duplicate" class="btn-mini" type="button" title="Nhân bản mục đang chọn (Ctrl+D)" aria-label="Nhân bản mục đang chọn" disabled>
+                  <svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.2"/><path d="M10.5 5.5V3.7a1.2 1.2 0 0 0-1.2-1.2H3.7a1.2 1.2 0 0 0-1.2 1.2v5.6a1.2 1.2 0 0 0 1.2 1.2h1.8"/></svg>
+                </button>
+                <button id="btn-tl-delete-selected" class="btn-mini btn-danger-mini" type="button" title="Xóa chọn (Delete)" aria-label="Xóa mục đang chọn" disabled>
+                  <svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5h10M6 4.5V3h4v1.5M5 4.5l.6 8.5h4.8l.6-8.5"/></svg>
+                  <span>Xóa</span>
+                </button>
                 <button id="btn-tl-select-all" class="btn-mini" type="button" title="Chọn tất cả (Ctrl+A)">Chọn hết</button>
                 <button id="btn-append-video" class="btn-mini" type="button" title="Ghép thêm video vào cuối Timeline">+ Video</button>
-                <button id="btn-move-clip-left" class="btn-mini hidden" type="button" title="Đẩy đoạn video sang trái">◀</button>
-                <button id="btn-move-clip-right" class="btn-mini hidden" type="button" title="Đẩy đoạn video sang phải">▶</button>
+                <button id="btn-move-clip-left" class="btn-mini hidden" type="button" title="Đẩy đoạn video sang trái" aria-label="Đẩy đoạn video sang trái">◀</button>
+                <button id="btn-move-clip-right" class="btn-mini hidden" type="button" title="Đẩy đoạn video sang phải" aria-label="Đẩy đoạn video sang phải">▶</button>
                 <button id="btn-bake-video" class="btn-mini btn-warn-mini hidden" type="button">Áp dụng Cắt Ghép</button>
               </div>
 
               <div class="tool-cluster">
-                <button id="btn-tl-snap" class="btn-mini active-toggle is-active" type="button" title="Bật/tắt hít mốc thời gian (N)">Hút</button>
+                <button id="btn-tl-snap" class="btn-mini active-toggle is-active" type="button" title="Bật/tắt hít mốc thời gian (N)">
+                  <svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 3.5v5a3.5 3.5 0 0 0 7 0v-5M3.5 5.5h2M10.5 5.5h2"/></svg>
+                  <span>Hút</span>
+                </button>
                 <button id="btn-toggle-link" class="btn-mini link-toggle-btn linked" type="button" title="Liên kết Sub &amp; OmniVoice (Ctrl+Shift+L)">
+                  <svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.5 9.5l3-3M5 7.5L3.8 8.7a2.5 2.5 0 0 0 3.5 3.5L8.5 11M11 8.5l1.2-1.2a2.5 2.5 0 0 0-3.5-3.5L7.5 5"/></svg>
                   <span id="link-toggle-label">Liên kết</span>
                 </button>
+                <button id="btn-tl-bookmark" class="btn-mini" type="button" title="Đánh dấu mốc Bookmark tại Playhead (M)">★ Mốc</button>
+                <button id="btn-tl-add-track" class="btn-mini" type="button" title="Thêm Layer mới">+ Layer</button>
+                <button id="btn-tl-lock-main" class="btn-mini active-toggle" type="button" title="Khóa / Mở khóa Main Track">Main: Khóa</button>
                 <button id="btn-tl-magnet" class="btn-mini active-toggle hidden" type="button">Magnet</button>
                 <button id="btn-tl-linkage" class="btn-mini active-toggle hidden" type="button">Linkage</button>
+                <span id="nle-layer-count" class="hidden">1</span>
               </div>
 
               <div class="tool-cluster">
@@ -877,51 +978,27 @@
             </div>
 
             <div class="zoom-controls">
-              <button id="btn-zoom-out" class="btn-mini" type="button">−</button>
-              <input id="tl-zoom-slider" type="range" min="100" max="800" step="25" value="100" />
-              <button id="btn-zoom-in" class="btn-mini" type="button">+</button>
+              <button id="btn-zoom-out" class="btn-mini" type="button" title="Thu nhỏ Timeline" aria-label="Thu nhỏ Timeline">
+                <svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8h9"/></svg>
+              </button>
+              <input id="tl-zoom-slider" type="range" min="100" max="800" step="25" value="100" aria-label="Tỷ lệ phóng to Timeline" />
+              <button id="btn-zoom-in" class="btn-mini" type="button" title="Phóng to Timeline" aria-label="Phóng to Timeline">
+                <svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9"/></svg>
+              </button>
               <span id="tl-zoom-label" class="mono small-muted">100%</span>
               <button id="btn-zoom-fit" class="btn-mini" type="button">Vừa khung</button>
             </div>
           </div>
 
-          <!-- Dynamic Multi-Layer Track Headers + Lanes (1 Row Per Track / Effect Layer) -->
-          <div class="nle-layered-body">
-            <div class="nle-headers-col">
-              <div class="nle-headers-corner">
-                <span>LAYERS</span>
-                <span id="nle-layer-count" class="mono">1</span>
-              </div>
-              <div id="layered-tl-headers" class="nle-headers-list"></div>
-            </div>
-
-            <div id="layered-tl-viewport" class="nle-lanes-viewport">
-              <div id="layered-tl-canvas" class="nle-lanes-canvas">
-                <div id="layered-tl-ruler" class="nle-ruler" title="Click hoặc kéo để tua nhanh"></div>
-                <div id="layered-tl-rows" class="nle-rows-wrap"></div>
-                <div id="layered-tl-marquee" class="nle-marquee hidden"></div>
-                <div id="layered-tl-snap-line" class="nle-snap-line-gold hidden"></div>
-                <div id="layered-tl-drop-line" class="nle-drop-line-gold hidden"></div>
-                <div id="layered-tl-playhead" class="nle-playhead" style="left: 0px;">
-                  <div id="layered-tl-playhead-cap" class="nle-playhead-cap"></div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Hidden Shadow DOM Anchors keeping legacy app.js timeline selectors non-null -->
-          <div id="legacy-timeline-shadow" class="hidden" aria-hidden="true">
-            <div id="timeline-lanes-scroll">
-              <div id="timeline-canvas">
-                <div id="timeline-ruler"></div>
-                <div id="track-sub"></div>
-                <div id="track-overlay"></div>
-                <div id="track-video"></div>
-                <div id="track-voice"></div>
-                <div id="track-audio"></div>
-                <div id="timeline-marquee"></div>
-                <div id="timeline-playhead"><div id="timeline-playhead-handle"></div></div>
-              </div>
+          <!-- AbsentMotion Unified HiDPI Canvas Timeline -->
+          <div id="layered-tl-viewport" class="am-timeline-host">
+            <canvas id="am-timeline-canvas" class="am-timeline-canvas"></canvas>
+            <div id="am-timing-strip" class="am-timing-strip hidden"></div>
+            <input id="am-tl-rename-input" class="am-tl-rename-input hidden" type="text" maxlength="40" />
+            <div id="am-lock-menu" class="am-lock-menu hidden">
+              <button type="button" data-lock-mode="unlocked">🔓 Mở khóa (Tự do)</button>
+              <button type="button" data-lock-mode="timing">⏱ Khóa thời gian (Timing-Lock)</button>
+              <button type="button" data-lock-mode="locked">🔒 Khóa cứng Layer</button>
             </div>
           </div>
         </section>
@@ -945,12 +1022,96 @@
     <!-- LAYER / SEGMENT RIGHT-CLICK CONTEXT MENU -->
     <div id="nle-context-menu" class="nle-context-menu hidden"></div>
 
+    <!-- YOUTUBE / BILIBILI DOWNLOADER MODAL -->
+    <div id="ytdl-modal" class="modal-backdrop hidden">
+      <div class="ytdl-modal-card card">
+        <div class="modal-header">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <span class="pane-title">Tải Video YouTube / Douyin / Bilibili</span>
+            <span id="ytdl-platform-pill" class="pill pill-muted">READY</span>
+          </div>
+          <button id="btn-close-ytdl" class="btn btn-mini" type="button" aria-label="Đóng tải video">
+            <svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+            <span>Đóng</span>
+          </button>
+        </div>
+
+        <div class="ytdl-url-row">
+          <input id="ytdl-url" type="text" placeholder="Dán link YouTube, Douyin (v.douyin.com), TikTok hoặc Bilibili..." />
+          <button id="btn-ytdl-paste" class="btn btn-secondary btn-mini" type="button">Dán</button>
+          <button id="btn-ytdl-probe" class="btn btn-primary btn-mini" type="button">Phân tích</button>
+        </div>
+
+        <div id="ytdl-info-card" class="ytdl-info-card">
+          <img id="ytdl-thumb" class="ytdl-thumb hidden" alt="Thumbnail" />
+          <div class="ytdl-info-meta">
+            <div id="ytdl-title" class="ytdl-title">Dán link rồi bấm Phân tích để chọn độ phân giải</div>
+            <div id="ytdl-sub" class="small-muted mono">Hỗ trợ YouTube, Douyin (tự tách link từ chữ chia sẻ), TikTok &amp; Bilibili</div>
+          </div>
+        </div>
+
+        <div class="ytdl-options-grid">
+          <label>
+            Độ phân giải
+            <select id="ytdl-res">
+              <option value="1080">1080p (Mặc định)</option>
+            </select>
+          </label>
+          <label>
+            FPS
+            <select id="ytdl-fps">
+              <option value="60">60</option>
+              <option value="30">30</option>
+            </select>
+          </label>
+          <label>
+            Định dạng
+            <select id="ytdl-output-mode">
+              <option value="mp4_aac" selected>MP4 (Âm thanh AAC)</option>
+              <option value="original">Giữ nguyên gốc</option>
+            </select>
+          </label>
+          <label>
+            Cookies
+            <select id="ytdl-cookie-mode">
+              <option value="auto" selected>Tự động (cookies.txt)</option>
+              <option value="none">Không dùng</option>
+              <option value="chrome">Chrome</option>
+              <option value="edge">Edge</option>
+              <option value="firefox">Firefox</option>
+            </select>
+          </label>
+        </div>
+
+        <label>
+          Thư mục lưu
+          <div class="file-picker-row">
+            <input id="ytdl-out-dir" type="text" placeholder="Thư mục lưu video..." />
+            <button id="btn-ytdl-pick-dir" class="btn btn-secondary btn-mini" type="button">Chọn</button>
+          </div>
+        </label>
+
+        <div class="ytdl-progress-wrap">
+          <div class="progress-track"><div id="ytdl-progress-bar" class="progress-fill" style="width:0%;"></div></div>
+          <div id="ytdl-status" class="small-muted" style="margin-top:4px;">Sẵn sàng.</div>
+        </div>
+
+        <div class="btn-row" style="justify-content:flex-end;">
+          <button id="btn-ytdl-download-only" class="btn btn-secondary" type="button">Chỉ Tải Về</button>
+          <button id="btn-ytdl-download-open" class="btn btn-primary" type="button">Tải &amp; Mở vào Dự Án</button>
+        </div>
+      </div>
+    </div>
+
     <!-- PROJECT MANAGER MODAL -->
     <div id="project-modal" class="modal-backdrop hidden">
       <div class="project-modal-card card">
         <div class="modal-header">
           <span class="pane-title">Quản Lý &amp; Chuyển Đổi Dự Án</span>
-          <button id="btn-close-projects" class="btn btn-mini" type="button">✕ Đóng</button>
+          <button id="btn-close-projects" class="btn btn-mini" type="button" aria-label="Đóng quản lý dự án">
+            <svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+            <span>Đóng</span>
+          </button>
         </div>
         <div class="modal-toolbar">
           <button id="btn-modal-new-video-proj" class="btn btn-primary" type="button">+ Dự Án Mới từ Video</button>
@@ -969,16 +1130,19 @@
       <div class="ws-dialog-card card">
         <div class="modal-header">
           <span class="pane-title">Phím Tắt CapCut NLE &amp; Workspace</span>
-          <button id="btn-close-shortcuts" class="btn btn-mini" type="button">✕</button>
+          <button id="btn-close-shortcuts" class="btn btn-mini" type="button" aria-label="Đóng bảng phím tắt">
+            <svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+          </button>
         </div>
         <div class="ws-dialog-body mono" style="font-size:11px;line-height:1.7;">
           <div><b>Space</b> — Phát / Tạm dừng &nbsp;|&nbsp; <b>← / →</b> — Lùi / Tiến</div>
-          <div><b>Ctrl+B</b> — Tách tại kim đỏ &nbsp;|&nbsp; <b>[ / ]</b> — Cắt đầu / đuôi</div>
-          <div><b>Ctrl+Z / Ctrl+Shift+Z</b> — Hoàn tác / Làm lại</div>
-          <div><b>Ctrl+] / Ctrl+[</b> — Đưa Layer lên / xuống 1 lớp</div>
-          <div><b>N</b> — Bật/Tắt Snap &nbsp;|&nbsp; <b>Ctrl+Shift+L</b> — Tách Sub &amp; Voice</div>
+          <div><b>S / Ctrl+B</b> — Tách tại kim đỏ &nbsp;|&nbsp; <b>[ / ]</b> — Cắt đầu / đuôi</div>
+          <div><b>Ctrl+X / C / V / D</b> — Cắt, Chép, Dán, Nhân bản &nbsp;|&nbsp; <b>Ctrl+Shift+V</b> — Dán tại chỗ</div>
+          <div><b>Del / Shift+Del</b> — Xóa / Xóa &amp; Dồn (Ripple) &nbsp;|&nbsp; <b>M</b> — Đánh dấu Bookmark</div>
+          <div><b>Ctrl+Z / Ctrl+Shift+Z</b> — Hoàn tác / Làm lại &nbsp;|&nbsp; <b>Esc</b> — Hủy thao tác kéo</div>
+          <div><b>Ctrl+Wheel</b> — Thu phóng tại con trỏ &nbsp;|&nbsp; <b>Shift+Wheel / Chuột giữa</b> — Cuộn ngang/2D</div>
+          <div><b>N</b> — Bật/Tắt Hít (Alt tạm tắt khi kéo) &nbsp;|&nbsp; <b>Ctrl+Shift+L</b> — Tách Sub &amp; Voice</div>
           <div><b>` hoặc F11</b> — Phóng to Panel &nbsp;|&nbsp; <b>Ctrl+1..4</b> — Preset Layout</div>
-          <div><b>Ctrl+L</b> — Khóa Layout &nbsp;|&nbsp; <b>Ctrl+Shift+R</b> — Reset Layout</div>
         </div>
       </div>
     </div>
@@ -988,7 +1152,9 @@
       <div class="ws-dialog-card card">
         <div class="modal-header">
           <span id="ws-dialog-title" class="pane-title">Bố Cục Workspace</span>
-          <button id="ws-dialog-close" class="btn btn-mini" type="button">✕</button>
+          <button id="ws-dialog-close" class="btn btn-mini" type="button" aria-label="Đóng hộp thoại">
+            <svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+          </button>
         </div>
         <div class="ws-dialog-body">
           <p id="ws-dialog-message" class="small-muted" style="margin:0;"></p>
@@ -1008,8 +1174,8 @@
           <div id="progress-fill" class="progress-fill"></div>
         </div>
         <span id="progress-pct" class="progress-pct">0%</span>
-        <span id="progress-text" class="progress-text">Sẵn sàng — Nhập video để bắt đầu.</span>
-        <button id="btn-toggle-logs" class="btn btn-mini" type="button">Panel Log</button>
+        <span id="progress-text" class="progress-text">Sẵn sàng</span>
+        <button id="btn-toggle-logs" class="btn btn-mini" type="button">Log</button>
       </div>
     </footer>
   </div>

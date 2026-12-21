@@ -12,22 +12,27 @@ pub fn read_wav_mono_24k(path: &Path) -> Result<Vec<f32>> {
     let spec = reader.spec();
     let channels = spec.channels.max(1) as usize;
 
+    let wav_err = || format!("File WAV bị lỗi/thiếu dữ liệu: {}", path.display());
     let raw_samples: Vec<f32> = match (spec.sample_format, spec.bits_per_sample) {
         (SampleFormat::Float, 32) => reader
             .samples::<f32>()
-            .collect::<std::result::Result<Vec<_>, _>>()?,
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .with_context(wav_err)?,
         (SampleFormat::Int, 16) => reader
             .samples::<i16>()
             .map(|s| s.map(|v| v as f32 / 32768.0))
-            .collect::<std::result::Result<Vec<_>, _>>()?,
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .with_context(wav_err)?,
         (SampleFormat::Int, 24) => reader
             .samples::<i32>()
             .map(|s| s.map(|v| v as f32 / 8_388_608.0))
-            .collect::<std::result::Result<Vec<_>, _>>()?,
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .with_context(wav_err)?,
         (SampleFormat::Int, 32) => reader
             .samples::<i32>()
             .map(|s| s.map(|v| v as f32 / 2_147_483_648.0))
-            .collect::<std::result::Result<Vec<_>, _>>()?,
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .with_context(wav_err)?,
         _ => {
             return Err(anyhow!(
                 "Unsupported WAV format {:?} {}bit in {}",
@@ -80,6 +85,29 @@ pub fn apply_micro_fade(samples: &mut [f32], sample_rate: u32) {
     }
 }
 
+pub fn ensure_unique_segment_ids(segments: &mut [SrtSegment]) -> usize {
+    let mut next_id = segments.iter().map(|s| s.id).max().unwrap_or(0) + 1;
+    let mut seen = std::collections::HashSet::with_capacity(segments.len());
+    let mut reassigned = 0usize;
+    for seg in segments.iter_mut() {
+        if seg.id == 0 || !seen.insert(seg.id) {
+            while !seen.insert(next_id) {
+                next_id += 1;
+            }
+            seg.id = next_id;
+            next_id += 1;
+            seg.wav_path = None;
+            seg.raw_dur = None;
+            seg.final_dur = None;
+            seg.applied_speedup = None;
+            seg.voice_start_sec = None;
+            seg.merged_into_id = None;
+            reassigned += 1;
+        }
+    }
+    reassigned
+}
+
 pub fn reconcile_segments_with_disk(lines_dir: &Path, segments: &mut [SrtSegment]) -> usize {
     let mut recovered = 0usize;
     for seg in segments.iter_mut() {
@@ -105,6 +133,7 @@ pub fn reconcile_segments_with_disk(lines_dir: &Path, segments: &mut [SrtSegment
                 .map(|m| m.is_file() && m.len() > 100)
                 .unwrap_or(false);
             if !ok {
+                seg.wav_path = None;
                 continue;
             }
             p
@@ -112,6 +141,17 @@ pub fn reconcile_segments_with_disk(lines_dir: &Path, segments: &mut [SrtSegment
 
         if let Ok(reader) = hound::WavReader::open(&candidate_path) {
             let spec = reader.spec();
+            let bytes_per_sample = ((spec.bits_per_sample as u64) + 7) / 8;
+            let expected_pcm_bytes = (reader.len() as u64).saturating_mul(bytes_per_sample);
+            let file_len = std::fs::metadata(&candidate_path).map(|m| m.len()).unwrap_or(0);
+            if expected_pcm_bytes == 0 || file_len < 44 + expected_pcm_bytes {
+                let _ = std::fs::remove_file(&candidate_path);
+                seg.wav_path = None;
+                seg.raw_dur = None;
+                seg.final_dur = None;
+                seg.applied_speedup = None;
+                continue;
+            }
             let dur = (reader.duration() as f64 / spec.sample_rate.max(1) as f64 * 1000.0).round()
                 / 1000.0;
             if dur <= 0.01 {
@@ -128,6 +168,12 @@ pub fn reconcile_segments_with_disk(lines_dir: &Path, segments: &mut [SrtSegment
                 seg.applied_speedup = Some(1.0);
             }
             recovered += 1;
+        } else {
+            let _ = std::fs::remove_file(&candidate_path);
+            seg.wav_path = None;
+            seg.raw_dur = None;
+            seg.final_dur = None;
+            seg.applied_speedup = None;
         }
     }
     recovered
@@ -146,8 +192,8 @@ pub fn compute_elastic_voice_starts(ordered_active: &[(&SrtSegment, f64)]) -> Ve
     for (seg, dur) in ordered_active {
         let base_start = seg.start_sec.max(0.0);
         let chosen = match seg.voice_start_sec {
-            Some(vs) if vs < base_start - 0.005 => vs.max(prev_end + 0.015).min(base_start),
-            _ => base_start,
+            Some(vs) => vs.max(prev_end + 0.015),
+            None => base_start.max(prev_end + 0.015),
         };
         let rounded = round3(chosen);
         out.push(rounded);
@@ -499,6 +545,65 @@ mod tests {
         let summary = assemble_timeline_wav(&segs, &out_wav).unwrap();
         assert_eq!(summary.rendered_lines, 3);
         assert_eq!(summary.adjusted_overlaps, 0);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_ensure_unique_segment_ids_and_reconcile_removes_truncated_wav() {
+        let tmp = std::env::temp_dir().join("ai_dub_corrupt_wav_test");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let valid_p = tmp.join("line_0001.wav");
+        write_test_wav(&valid_p, &vec![0.1; 24_000]);
+
+        // Create a truncated WAV whose header claims 24000 samples (48000 bytes) but file only contains 2000 PCM bytes.
+        let corrupt_p = tmp.join("line_0002.wav");
+        write_test_wav(&corrupt_p, &vec![0.1; 24_000]);
+        let f = std::fs::OpenOptions::new().write(true).open(&corrupt_p).unwrap();
+        f.set_len(44 + 2000).unwrap();
+
+        let mut segs = vec![
+            SrtSegment {
+                id: 1,
+                start_sec: 0.0,
+                end_sec: 1.0,
+                original_text: "A".into(),
+                wav_path: Some(valid_p.to_string_lossy().to_string()),
+                ..Default::default()
+            },
+            SrtSegment {
+                id: 2,
+                start_sec: 1.0,
+                end_sec: 2.0,
+                original_text: "B".into(),
+                wav_path: Some(corrupt_p.to_string_lossy().to_string()),
+                final_dur: Some(1.0),
+                ..Default::default()
+            },
+            SrtSegment {
+                id: 1,
+                start_sec: 2.0,
+                end_sec: 3.0,
+                original_text: "Dup".into(),
+                wav_path: Some(valid_p.to_string_lossy().to_string()),
+                final_dur: Some(1.0),
+                ..Default::default()
+            },
+        ];
+
+        let reassigned = ensure_unique_segment_ids(&mut segs);
+        assert_eq!(reassigned, 1);
+        assert_eq!(segs[2].id, 3);
+        assert!(segs[2].wav_path.is_none());
+        assert!(segs[2].final_dur.is_none());
+
+        let recovered = reconcile_segments_with_disk(&tmp, &mut segs);
+        assert_eq!(recovered, 1);
+        assert!(segs[0].wav_path.is_some());
+        assert!(segs[1].wav_path.is_none());
+        assert!(!corrupt_p.exists());
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

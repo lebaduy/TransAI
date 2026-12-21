@@ -59,6 +59,13 @@ export class WorkspaceManager {
 
   async init() {
     this.storage = await this.loadPersistedStorage();
+    if (this.layout?.hiddenPanels?.timeline || !findTabsetContainingPanel(this.layout?.root, "timeline")) {
+      this.storage.activeLayout = showPanel(this.layout, "timeline");
+      if (this.layout.hiddenPanels) delete this.layout.hiddenPanels.timeline;
+      const ts = findTabsetContainingPanel(this.layout.root, "timeline");
+      if (ts) ts.activeTab = "timeline";
+      this.scheduleSave();
+    }
     this.bindTopbarControls();
     this.render();
     this.updateTopbarUI();
@@ -146,6 +153,10 @@ export class WorkspaceManager {
   }
 
   togglePanel(panelId) {
+    if (panelId === "timeline" && !this.layout.hiddenPanels?.["timeline"]) {
+      this.focusPanelIfVisible("timeline");
+      return;
+    }
     if (this.layout.hiddenPanels?.[panelId]) {
       this.commitLayout(showPanel(this.layout, panelId));
     } else {
@@ -599,16 +610,18 @@ export class WorkspaceManager {
       lbl.textContent = panel.title;
       tabBtn.appendChild(lbl);
 
-      const closeBtn = document.createElement("button");
-      closeBtn.className = "dock-tab-close";
-      closeBtn.type = "button";
-      closeBtn.title = "Ẩn panel này (mở lại ở menu Cửa sổ)";
-      closeBtn.textContent = "×";
-      closeBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        this.togglePanel(panelId);
-      });
-      tabBtn.appendChild(closeBtn);
+      if (panelId !== "timeline") {
+        const closeBtn = document.createElement("button");
+        closeBtn.className = "dock-tab-close";
+        closeBtn.type = "button";
+        closeBtn.title = "Ẩn panel này (mở lại ở menu Cửa sổ)";
+        closeBtn.textContent = "×";
+        closeBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          this.togglePanel(panelId);
+        });
+        tabBtn.appendChild(closeBtn);
+      }
 
       this.bindTabInteractions(tabBtn, panelId, tsNode.id);
       tabsWrap.appendChild(tabBtn);
@@ -1184,19 +1197,21 @@ export class WorkspaceManager {
     PANEL_IDS.forEach((pid) => {
       const panel = this.registry.get(pid);
       if (!panel) return;
-      const isVisible = !this.layout.hiddenPanels?.[pid];
+      const isPinnedTimeline = pid === "timeline";
+      const isVisible = isPinnedTimeline || !this.layout.hiddenPanels?.[pid];
 
       const label = document.createElement("label");
       label.className = "ws-window-check-row";
       const chk = document.createElement("input");
       chk.type = "checkbox";
       chk.checked = isVisible;
+      chk.disabled = isPinnedTimeline;
       chk.addEventListener("change", () => {
         this.togglePanel(pid);
         this.renderWindowMenu();
       });
       const txt = document.createElement("span");
-      txt.textContent = panel.title;
+      txt.textContent = isPinnedTimeline ? `${panel.title} (Cố định)` : panel.title;
       label.appendChild(chk);
       label.appendChild(txt);
       menu.appendChild(label);

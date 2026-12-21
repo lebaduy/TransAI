@@ -325,14 +325,17 @@ export class LibraryController {
       } catch (_) {
         return;
       }
-      const rect = vp.getBoundingClientRect();
-      const px = ev.clientX - rect.left + vp.scrollLeft;
-      const dropSec = Math.max(0, px / (this.timeline?.getPxPerSec() || 22));
-      const targetSegEl = ev.target?.closest?.(".nle-seg");
+      const dropSec = this.timeline?.timeAtClientX
+        ? Math.max(0, this.timeline.timeAtClientX(ev.clientX))
+        : Math.max(
+            0,
+            (ev.clientX - vp.getBoundingClientRect().left) / (this.timeline?.getPxPerSec() || 22)
+          );
+      const targetSegId = this.timeline?.segmentIdAtClientPoint?.(ev.clientX, ev.clientY) || null;
       this._insertSegmentAt(dropSec, payload.category, {
         ...payload,
         attachToSelectedClip: ev.altKey,
-        targetSegId: targetSegEl?.dataset?.segId || null,
+        targetSegId,
       });
     });
   }

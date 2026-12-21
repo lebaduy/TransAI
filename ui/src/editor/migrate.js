@@ -99,6 +99,9 @@ export function migrateLegacyProjectToLayered({
             legacySegId: s.id,
             originalText: s.original_text || "",
             translatedText: s.translated_text || "",
+            speaker: s.speaker ?? null,
+            mergedIntoId: s.merged_into_id ?? null,
+            voiceStartSec: s.voice_start_sec ?? null,
           },
         })
       );
@@ -123,6 +126,9 @@ export function migrateLegacyProjectToLayered({
         appliedSpeedup: s.applied_speedup ?? null,
         originalText: s.original_text || "",
         translatedText: s.translated_text || "",
+        speaker: s.speaker ?? null,
+        mergedIntoId: s.merged_into_id ?? null,
+        voiceStartSec: s.voice_start_sec ?? null,
       });
     }
   });
@@ -337,15 +343,26 @@ export function extractLegacyStateFromLayered(project) {
 
   for (const t of subTracks) {
     for (const s of t.segments) {
-      const legacyId = Number.isInteger(s.legacySegId)
-        ? s.legacySegId
+      const legacyIdRaw = s.legacySegId ?? s.extra?.legacySegId;
+      const legacyId = Number.isInteger(legacyIdRaw)
+        ? legacyIdRaw
         : parseInt(String(s.id).replace(/\D+/g, ""), 10) || byId.size + 1;
+      const origText = s.originalText ?? s.extra?.originalText ?? "";
+      const transText =
+        s.translatedText !== undefined
+          ? s.translatedText
+          : s.extra?.translatedText !== undefined
+          ? s.extra.translatedText
+          : (s.text || "");
       byId.set(legacyId, {
         id: legacyId,
         start_sec: +(s.start || 0).toFixed(3),
         end_sec: +((s.start || 0) + (s.duration || 0)).toFixed(3),
-        original_text: s.originalText || "",
-        translated_text: s.translatedText !== undefined ? s.translatedText : (s.text || ""),
+        original_text: origText,
+        translated_text: transText,
+        speaker: s.speaker ?? s.extra?.speaker ?? null,
+        merged_into_id: s.mergedIntoId ?? s.extra?.mergedIntoId ?? null,
+        voice_start_sec: s.voiceStartSec ?? s.extra?.voiceStartSec ?? null,
         wav_path: null,
         raw_dur: null,
         final_dur: null,
@@ -358,8 +375,9 @@ export function extractLegacyStateFromLayered(project) {
 
   for (const t of voiceTracks) {
     for (const v of t.segments) {
-      const legacyId = Number.isInteger(v.legacySegId)
-        ? v.legacySegId
+      const legacyIdRaw = v.legacySegId ?? v.extra?.legacySegId;
+      const legacyId = Number.isInteger(legacyIdRaw)
+        ? legacyIdRaw
         : parseInt(String(v.id).replace(/\D+/g, ""), 10) || byId.size + 1;
       const existing = byId.get(legacyId);
       if (existing) {
@@ -368,13 +386,25 @@ export function extractLegacyStateFromLayered(project) {
         existing.raw_dur = v.rawDur ?? null;
         existing.final_dur = v.finalDur ?? null;
         existing.applied_speedup = v.appliedSpeedup ?? v.speed ?? 1.0;
+        if (existing.speaker == null && (v.speaker ?? v.extra?.speaker) != null) {
+          existing.speaker = v.speaker ?? v.extra?.speaker ?? null;
+        }
+        if (existing.merged_into_id == null && (v.mergedIntoId ?? v.extra?.mergedIntoId) != null) {
+          existing.merged_into_id = v.mergedIntoId ?? v.extra?.mergedIntoId ?? null;
+        }
+        if (existing.voice_start_sec == null && (v.voiceStartSec ?? v.extra?.voiceStartSec) != null) {
+          existing.voice_start_sec = v.voiceStartSec ?? v.extra?.voiceStartSec ?? null;
+        }
       } else {
         byId.set(legacyId, {
           id: legacyId,
           start_sec: +(v.start || 0).toFixed(3),
           end_sec: +((v.start || 0) + (v.duration || 0)).toFixed(3),
-          original_text: v.originalText || "",
-          translated_text: v.translatedText || "",
+          original_text: v.originalText ?? v.extra?.originalText ?? "",
+          translated_text: v.translatedText ?? v.extra?.translatedText ?? "",
+          speaker: v.speaker ?? v.extra?.speaker ?? null,
+          merged_into_id: v.mergedIntoId ?? v.extra?.mergedIntoId ?? null,
+          voice_start_sec: v.voiceStartSec ?? v.extra?.voiceStartSec ?? null,
           wav_path: v.sourcePath || null,
           raw_dur: v.rawDur ?? null,
           final_dur: v.finalDur ?? null,
@@ -396,7 +426,7 @@ export function extractLegacyStateFromLayered(project) {
         if (seg.effectId === "blur-region") {
           const p = seg.params || {};
           blurShapes.push({
-            id: seg.legacyBlurId || seg.id,
+            id: seg.legacyBlurId ?? seg.extra?.legacyBlurId ?? seg.id,
             enabled: !t.hidden,
             shape: p.shape || "rounded",
             x_pct: p.x_pct ?? 50,
@@ -406,7 +436,7 @@ export function extractLegacyStateFromLayered(project) {
             blur_strength: p.blur_strength ?? 18,
             tint_opacity: p.tint_opacity ?? 0.2,
             start_sec: seg.start || 0,
-            end_sec: seg.fullSpanEndZero ? 0 : +((seg.start || 0) + (seg.duration || 0)).toFixed(3),
+            end_sec: (seg.fullSpanEndZero ?? seg.extra?.fullSpanEndZero) ? 0 : +((seg.start || 0) + (seg.duration || 0)).toFixed(3),
           });
         }
       });
